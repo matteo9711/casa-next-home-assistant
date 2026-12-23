@@ -1,10 +1,10 @@
 /* CASA NEXT COMMUNITY · Home Assistant dashboard
-   Public beta 1.0.0-beta.3 — standalone, bundled assets; no external runtime dependencies.
+   Public beta 1.0.0-beta.4 — standalone, bundled assets; no external runtime dependencies.
    Reads the current HA instance only; sends service calls only after user interaction.
 */
 (() => {
   'use strict';
-  const VERSION = '1.0.0-beta.3';
+  const VERSION = '1.0.0-beta.4';
   const THEMES=['light','dark'];
   // Immagini e GIF integrate, nessun download o risorsa esterna.
   const DEVICE_MEDIA = /* DEVICE_MEDIA_BEGIN */ {
@@ -1926,7 +1926,7 @@
       this.busy=this.busy||new Set();
       this.notifications=this.notifications||[];
       this.cameraCards=this.cameraCards||[];
-      this.cameraToken=this.cameraToken||0;
+      this.cameraToken=this.cameraToken||0;this.activeCameras=this.activeCameras||new Map();this.cameraPending=this.cameraPending||new Map();
       this.prefs=this.readPrefs();
       this.settingsTab=this.settingsTab||'rooms';this.inventoryQuery=this.inventoryQuery||'';this.inventoryCategory=this.inventoryCategory||'all';
       this.planView=this.planView||{yaw:Math.PI/4,pitch:.6,zoom:1,mode:'solid'};
@@ -1992,7 +1992,7 @@
     }
     disconnectedCallback(){
       clearTimeout(this.renderTimer); this.renderTimer=null; clearTimeout(this.toastTimer); clearInterval(this.notificationTimer); this.notificationTimer=null; this.cameraToken=(this.cameraToken||0)+1;
-      this.cameraCards=[];this.cameraLoaded=false;this.registryRequested=false;
+      this.resetCameras();this.registryRequested=false;
       this.planObserver?.disconnect();this.planObserver=null;this.planDragging=false;
     }
     get prefKey(){return 'casa_next_community_v1_'+(safeId(this.config?.profile)?this.config.profile:'default');}
@@ -2240,7 +2240,7 @@
       if(page==='room'){this.currentRoom=room||this.currentRoom;}
       this.page=page;
       if(page!=='plan'){this.planObserver?.disconnect();this.planObserver=null;this.planDragging=false;}
-      this.cameraToken++;this.cameraCards=[];this.cameraLoaded=false;
+      this.resetCameras();
       this.render(true);
       if(page==='notifications')this.fetchNotifications();
     }
@@ -2268,7 +2268,7 @@
       this.renderHeader(summary);
       if(defer)return;
       if(!this._hass){this.q('.cn-content').innerHTML=this.ui('<div class="cn-empty">Connessione a Home Assistant…</div>');return;}
-      if(this.page==='security'&&this.cameraLoaded&&this.cameraSignature===JSON.stringify(this.cameras().map(c=>c.id))){this.updateCameraStatus();return;}
+      if(this.page==='security'&&this.cameraLoaded&&this.cameraSignature===this.cameraSignatureValue()){this.updateCameraStatus();return;}
       const page=this.page;
       const data=(page==='home'||page==='rooms'||page==='room'||page==='energy'||page==='plan')?
         JSON.stringify([page,this.locale,this.currentRoom,this.prefs,rooms.map(r=>[r.id,r.temp,r.lights.map(l=>[l.id,l.state?.state]),r.covers.map(id=>[id,this.st(id)?.state,attrs(this.st(id)).current_position,attrs(this.st(id)).supported_features]),r.valves.map(id=>[id,this.st(id)?.state]),r.thermostats.map(id=>[id,this.st(id)?.state,attrs(this.st(id)).current_temperature,attrs(this.st(id)).temperature,attrs(this.st(id)).hvac_action]),r.appliances.map(a=>[a.key,a.powerNow.value,a.today,a.month,this.st(a.switch)?.state])]),this.weather(),this.energyRates(),[...this.drafts],[...this.busy]]) : '';
@@ -2280,7 +2280,7 @@
       else if(page==='plan'){content.innerHTML=this.ui(this.renderPlan(rooms));this.mountPlan();}
       else if(page==='room')content.innerHTML=this.ui(this.renderRoom(rooms.find(r=>r.id===this.currentRoom)||rooms[0]));
       else if(page==='energy')content.innerHTML=this.ui(this.renderEnergy(summary));
-      else if(page==='security'){content.innerHTML=this.ui(this.renderSecurity());this.cameraLoaded=true;this.cameraSignature=JSON.stringify(this.cameras().map(c=>c.id));this.mountCameras();}
+      else if(page==='security'){this.resetCameras();content.innerHTML=this.ui(this.renderSecurity());this.cameraLoaded=true;this.cameraSignature=this.cameraSignatureValue();this.mountCameras();}
       else if(page==='notifications')content.innerHTML=this.renderNotifications();
       else if(page==='settings'){content.innerHTML=this.ui(this.renderSettings());if(this.settingsTab==='devices')this.applyInventoryFilter();}
       this.q('.cn-footer').textContent='Casa Next · '+VERSION+' · Home Assistant';
@@ -2461,29 +2461,93 @@
       </div><section class="cn-panel cn-breakdown"><h2>Ripartizione consumi di oggi</h2>${s.appliances.map(a=>`<div class="cn-bar-row">${ICON(a.icon)}<span>${ESC(a.name)}</span><div class="cn-track"><i style="width:${a.today===null?0:100*a.today/max}%"></i></div><strong>${fmtK(a.today)}</strong></div>`).join('')}</section>
       <section class="cn-group"><h2>Elettrodomestici</h2><div class="cn-device-grid">${s.appliances.map(a=>this.applianceTile(a)).join('')}</div></section><p class="cn-muted">Stime basate sui sensori e sulle tariffe configurate in Home Assistant. Non coincidono necessariamente con la bolletta completa. Tariffa variabile: ${r.variable===null?'non configurata':this.fmt(r.variable,3)+' '+this.currency+'/kWh'}.</p>`;
     }
-    renderSecurity(){
-      return `<div class="cn-heading"><div><p>Telecamere disponibili in Home Assistant.</p></div></div><div class="cn-camera-grid">${this.cameras().map((c,i)=>`<div class="cn-camera"><div class="cn-camera-top"><div><strong>${ESC(c.name)}</strong><small data-camera-status="${i}">${ESC(stateText(this.st(c.id)))}</small></div>${B(ICON('mdi:fullscreen'),'fullscreen',String(i),'cn-icon-btn',false,'aria-label="Schermo intero"')}${B(ICON('mdi:information-outline'),'info',c.id,'cn-icon-btn',!this.st(c.id),'aria-label="Apri entità telecamera"')}</div><div class="cn-video" data-camera="${i}"><span>Caricamento diretta…</span></div></div>`).join('')}</div>`;
+    cameraSetup(id){
+      const local=this.prefs?.cameraSetup?.[id]||{},raw=this.config?.camera_setup?.[id]||{},setup={...raw,...local};
+      const mode=['auto','native','ezviz'].includes(setup.mode)?setup.mode:'auto';
+      const validSerial=v=>typeof v==='string'&&/^[A-Za-z0-9]{6,20}$/.test(v);
+      const dr=this.deviceRecord(id),er=this.entityRecord(id);
+      const identifiers=Array.isArray(dr?.identifiers)?dr.identifiers:[];
+      const cloud=er?.platform==='ezviz_cloud'||identifiers.some(i=>Array.isArray(i)&&i[0]==='ezviz_cloud');
+      const serial=validSerial(setup.serial)?setup.serial:cloud?(validSerial(dr?.serial_number)?dr.serial_number:(identifiers.find(i=>Array.isArray(i)&&i[0]==='ezviz_cloud'&&validSerial(i[1]))?.[1]||'')):'';
+      // Other-lens entities must use native stream: a serial alone cannot select a second lens reliably.
+      const otherLens=/other lens|altro obiettivo|second lens/.test(NORMAL(id+' '+this.name(id)));
+      const provider=mode==='ezviz'||(mode==='auto'&&cloud&&serial&&!otherLens&&customElements.get('ezviz-cloud-live-card'))?'ezviz':'native';
+      return {mode,serial,provider,channel:Math.max(1,Math.min(32,Math.round(N(setup.channel)||1)))};
     }
-    updateCameraStatus(){this.cameras().forEach((c,i)=>{const label=this.q('[data-camera-status="'+i+'"]');if(label)label.textContent=this.t(stateText(this.st(c.id)));});}
+    cameraSignatureValue(){
+      return JSON.stringify([this.locale,this.cameras().map(c=>[c.id,c.name,this.cameraSetup(c.id)])]);
+    }
+    cameraPlaceholder(c,message='',offerEzviz=false){
+      const available=OK(this.st(c.id));
+      return this.ui(`<div class="cn-video-fallback">${ICON('mdi:cctv')}<p>${ESC(message||(available?this.tr('Diretta non avviata','Live stream not started'):this.tr('Telecamera non disponibile.','Camera unavailable.')))}</p>${offerEzviz?B(this.tr('Apri lettore EZVIZ Cloud','Open EZVIZ Cloud player'),'camera-ezviz',c.id,'cn-primary small'):''}${B(offerEzviz?this.tr('Prova il video Home Assistant','Try Home Assistant video'):this.tr('Guarda la diretta','Watch live'),'camera-start',c.id,offerEzviz?'cn-control':'cn-primary small',!available)}${B(this.tr('Apri in Home Assistant','Open in Home Assistant'),'info',c.id,'cn-control',!this.st(c.id))}</div>`);
+    }
+    renderSecurity(){
+      const cams=this.cameras();
+      return `<div class="cn-heading"><div><p>${this.tr('Avvia la diretta quando vuoi guardare una telecamera.','Start the live stream when you want to watch a camera.')}</p></div></div>${!cams.length?`<div class="cn-empty">${this.tr('Nessuna telecamera selezionata.','No camera selected.')}${B(this.tr('Configura dispositivi','Configure devices'),'page','settings','cn-control')}</div>`:''}<div class="cn-camera-grid">${cams.map((c,i)=>{
+        const setup=this.cameraSetup(c.id);
+        const options=[['auto','Automatico','Automatic'],['native','Video Home Assistant','Home Assistant video'],['ezviz','EZVIZ Cloud','EZVIZ Cloud']];
+        return `<div class="cn-camera"><div class="cn-camera-top"><div><strong>${ESC(c.name)}</strong><small data-camera-status="${i}">${ESC(stateText(this.st(c.id)))}</small></div>${B(ICON('mdi:fullscreen'),'fullscreen',String(i),'cn-icon-btn',false,'aria-label="Schermo intero"')}${B(ICON('mdi:information-outline'),'info',c.id,'cn-icon-btn',!this.st(c.id),'aria-label="Apri entità telecamera"')}</div><div class="cn-video" data-camera="${i}">${this.cameraPlaceholder(c)}</div><div class="cn-camera-actions" data-camera-actions="${i}"></div><details class="cn-camera-settings" ${this.cameraEditing===c.id?'open':''}><summary>${this.tr('Impostazioni video','Video settings')}</summary><label class="cn-field">${this.tr('Riproduttore','Player')}<select data-camera-mode="${ESC(c.id)}">${options.map(([v,it,en])=>`<option value="${v}" ${setup.mode===v?'selected':''}>${this.tr(it,en)}</option>`).join('')}</select></label><label class="cn-field">${this.tr('Seriale EZVIZ (solo se necessario)','EZVIZ serial (only if needed)')}<input maxlength="20" data-camera-serial="${ESC(c.id)}" value="${ESC(setup.serial)}" autocomplete="off"></label><label class="cn-field">${this.tr('Canale EZVIZ','EZVIZ channel')}<input type="number" min="1" max="32" data-camera-channel="${ESC(c.id)}" value="${setup.channel}"></label><p class="cn-muted">${this.tr('EZVIZ Cloud richiede la sua integrazione e i codici di verifica configurati in Home Assistant. Non inserire password qui.','EZVIZ Cloud requires its integration and verification codes configured in Home Assistant. Do not enter passwords here.')}</p></details></div>`;
+      }).join('')}</div>`;
+    }
+    updateCameraStatus(){
+      this.cameras().forEach((c,i)=>{
+        const label=this.q('[data-camera-status="'+i+'"]');if(label)label.textContent=this.t(stateText(this.st(c.id)));
+        if(!this.activeCameras?.has(c.id)&&!this.cameraPending?.has(c.id)&&this.cameraSetup(c.id).provider==='native'){
+          const root=this.q('[data-camera="'+i+'"]');
+          if(root&&root.dataset.available!==String(OK(this.st(c.id)))){root.dataset.available=String(OK(this.st(c.id)));root.innerHTML=this.cameraPlaceholder(c);}
+        }
+      });
+    }
+    resetCameras(){
+      this.cameraToken=(this.cameraToken||0)+1;this.cameraCards=[];this.activeCameras=new Map();this.cameraPending=new Map();this.cameraLoaded=false;
+    }
     async mountCameras(){
-      const token=++this.cameraToken;this.cameraCards=[];
-      await Promise.all(this.cameras().map(async(c,i)=>{
-        const root=this.q('[data-camera="'+i+'"]');
-        if(!root)return;
-        if(!OK(this.st(c.id))){root.textContent=this.t('Telecamera non disponibile.');return;}
-        try{
-          const config={type:'picture-entity',entity:c.id,camera_view:'live',show_name:false,show_state:false};
-          let card=null;
+      // Only load the optional EZVIZ card automatically: its own Watch live button gates video.
+      await Promise.all(this.cameras().filter(c=>this.cameraSetup(c.id).provider==='ezviz').map(c=>this.startCamera(c.id,'ezviz')));
+    }
+    async startCamera(id,provider='native'){
+      if(this.page!=='security')return;
+      const i=this.cameras().findIndex(c=>c.id===id),c=this.cameras()[i];
+      if(!c||i<0)return;
+      const root=this.q('[data-camera="'+i+'"]'),actions=this.q('[data-camera-actions="'+i+'"]');
+      if(!root)return;
+      root.dataset.available=String(OK(this.st(id)));
+      if(provider==='native'&&!OK(this.st(id)))return this.toast(this.tr('Telecamera non disponibile.','Camera unavailable.'),true);
+      this.activeCameras=this.activeCameras||new Map();this.cameraPending=this.cameraPending||new Map();
+      if(this.cameraPending.has(id)||this.activeCameras.has(id))return;
+      const token=this.cameraToken,request={};this.cameraPending.set(id,request);
+      const current=()=>this.page==='security'&&this.cameraToken===token&&this.cameraPending.get(id)===request;
+      root.innerHTML=`<span>${this.tr('Caricamento…','Loading…')}</span>`;
+      if(actions)actions.innerHTML=this.ui(B(this.tr('Chiudi video','Close video'),'camera-stop',id,'cn-control'));
+      try{
+        let card=null;
+        if(provider==='ezviz'){
+          const setup=this.cameraSetup(id);
+          if(!setup.serial)throw new Error(this.tr('Inserisci il seriale nelle impostazioni video.','Enter the serial in video settings.'));
+          if(!customElements.get('ezviz-cloud-live-card'))throw new Error(this.tr('Scheda EZVIZ Cloud non caricata in Home Assistant.','EZVIZ Cloud card not loaded in Home Assistant.'));
+          card=document.createElement('ezviz-cloud-live-card');
+          card.setConfig({type:'custom:ezviz-cloud-live-card',serial:setup.serial,channel:setup.channel,max_seconds:60,title:c.name});
+        }else{
+          const config={type:'picture-entity',entity:id,camera_image:id,camera_view:'live',show_name:false,show_state:false,tap_action:{action:'more-info'}};
           if(typeof window.loadCardHelpers==='function'){const helpers=await window.loadCardHelpers();card=await helpers.createCardElement(config);}
           else if(customElements.get('hui-picture-entity-card')){card=document.createElement('hui-picture-entity-card');card.setConfig(config);}
-          if(!card)throw new Error('Card nativa non disponibile');
-          if(token!==this.cameraToken||this.page!=='security')return;
-          card.hass=this._hass;root.replaceChildren(card);this.cameraCards.push(card);
-        }catch{
-          if(token!==this.cameraToken||this.page!=='security')return;
-          root.innerHTML=this.ui(`<div class="cn-video-fallback">${ICON('mdi:cctv-off')}<p>Diretta non disponibile nella scheda.</p>${B('Apri in Home Assistant','info',c.id,'cn-primary small',!this.st(c.id))}</div>`);
+          if(!card||card.tagName?.toLowerCase()==='hui-error-card')throw new Error(this.tr('Scheda video nativa non disponibile.','Native video card unavailable.'));
         }
-      }));
+        if(!current())return;
+        card.hass=this._hass;root.replaceChildren(card);this.activeCameras.set(id,card);this.cameraCards=[...this.activeCameras.values()];
+        if(actions)actions.innerHTML=this.ui(B(this.tr('Chiudi video','Close video'),'camera-stop',id,'cn-control')+B(this.tr('Apri in Home Assistant','Open in Home Assistant'),'info',id,'cn-control'));
+      }catch(error){
+        if(!current())return;
+        root.innerHTML=this.cameraPlaceholder(c,provider==='ezviz'?(error?.message||this.tr('EZVIZ Cloud non disponibile.','EZVIZ Cloud unavailable.')):this.tr('Diretta non disponibile nella scheda.','Live stream unavailable in this card.'),this.cameraSetup(id).provider==='ezviz');
+        if(actions)actions.innerHTML='';
+      }finally{if(current())this.cameraPending.delete(id);}
+    }
+    stopCamera(id){
+      const i=this.cameras().findIndex(c=>c.id===id),c=this.cameras()[i];if(!c)return;
+      this.cameraPending?.delete(id);this.activeCameras?.delete(id);this.cameraCards=[...(this.activeCameras?.values()||[])];
+      const root=this.q('[data-camera="'+i+'"]'),actions=this.q('[data-camera-actions="'+i+'"]');
+      if(root){root.dataset.available=String(OK(this.st(id)));root.replaceChildren();root.innerHTML=this.cameraPlaceholder(c,'',this.cameraSetup(id).provider==='ezviz');}
+      if(actions)actions.innerHTML='';
     }
     async fetchNotifications(){
       if(!this._hass?.callWS||this.fetchingNotifications)return;
@@ -2599,6 +2663,15 @@
       if(d.inventorySearch!==undefined){this.inventoryQuery=el.value;this.applyInventoryFilter();return;}
       if(e.type!=='change')return;
       if(d.inventoryCategory!==undefined){this.inventoryCategory=el.value;this.applyInventoryFilter();return;}
+      if(d.cameraMode||d.cameraSerial||d.cameraChannel){
+        const id=d.cameraMode||d.cameraSerial||d.cameraChannel;if(!this.cameras().some(c=>c.id===id))return;
+        const key=d.cameraMode?'mode':d.cameraSerial?'serial':'channel';let v=String(el.value||'').trim();
+        if(key==='mode'&&!['auto','native','ezviz'].includes(v))return;
+        if(key==='serial'&&v&&!/^[A-Za-z0-9]{6,20}$/.test(v))return this.toast(this.tr('Seriale non valido','Invalid serial'),true);
+        if(key==='channel'){v=N(v);if(v===null||!Number.isInteger(v)||v<1||v>32)return;}
+        this.prefs.cameraSetup={...(this.prefs.cameraSetup||{}),[id]:{...(this.prefs.cameraSetup?.[id]||{}),[key]:v}};
+        this.cameraEditing=id;this.cameraLoaded=false;this.saveSetup(true);return;
+      }
       if(d.applianceKey&&d.applianceField){
         const a=this.applianceCandidates().find(r=>r.key===d.applianceKey);
         const field=d.applianceField;if(!a||!['name','kind','today','month','switch'].includes(field))return;
@@ -2721,6 +2794,9 @@
         if(!window.confirm(this.t('Ripristinare le preferenze locali di Casa Next?')))return;
         this.prefs={theme:'light',themeVersion:3};this.savePrefs();this.render(true);return;
       }
+      if(act==='camera-start')return this.startCamera(id);
+      if(act==='camera-ezviz')return this.startCamera(id,'ezviz');
+      if(act==='camera-stop')return this.stopCamera(id);
       if(act==='info')return this.info(id);
       if(act==='toggle-light'){
         if(!this.eligibleLight(id))return;
@@ -2935,6 +3011,11 @@
     .cn-video:fullscreen{border:0;border-radius:0;background:#0b0e0c}
     .cn-video:fullscreen>*{width:min(100%,1600px)}
     .cn-video-fallback{display:grid;gap:10px;padding:12px;place-items:center}
+    .cn-camera-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+    .cn-camera-settings{margin-top:8px;font-size:12px;color:var(--muted)}
+    .cn-camera-settings summary{cursor:pointer;padding:7px 0}
+    .cn-camera-settings .cn-field{margin:8px 0}
+    .cn-video:has(ezviz-cloud-live-card){aspect-ratio:auto;min-height:140px;background:var(--surface);color:var(--ink);display:block;text-align:left}
     .cn-video-fallback p{color:#d8e2d9}
     .cn-video-fallback ha-icon{--mdc-icon-size:34px}
     .cn-notification{margin-bottom:10px}
