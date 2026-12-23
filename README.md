@@ -6,7 +6,7 @@ A responsive, standalone Home Assistant dashboard with automatically discovered 
 
 [Italiano](#italiano) · [Configuration](#configuration) · [Privacy and safety](#privacy-and-safety)
 
-![Casa Next Community - Dashboard](docs/home.png)
+![Casa Next Community - Dashboard](home.png)
 ![Example schematic 3D model rendered by the floor-plan engine, not a real home](docs/example-floorplan.png)
 
 ![Illustrative device artwork bundled with the dashboard](docs/device-artwork.jpg)
