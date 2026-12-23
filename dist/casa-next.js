@@ -1,10 +1,10 @@
 /* CASA NEXT COMMUNITY · Home Assistant dashboard
-   Public beta 1.0.0-beta.2 — standalone, bundled assets; no external runtime dependencies.
+   Public beta 1.0.0-beta.3 — standalone, bundled assets; no external runtime dependencies.
    Reads the current HA instance only; sends service calls only after user interaction.
 */
 (() => {
   'use strict';
-  const VERSION = '1.0.0-beta.2';
+  const VERSION = '1.0.0-beta.3';
   const THEMES=['light','dark'];
   // Immagini e GIF integrate, nessun download o risorsa esterna.
   const DEVICE_MEDIA = /* DEVICE_MEDIA_BEGIN */ {
@@ -2002,7 +2002,8 @@
         if(!value||typeof value!=='object'||Array.isArray(value))return {};
         const safeMap=(obj,check)=>Object.fromEntries(Object.entries(obj&&typeof obj==='object'?obj:{}).filter(([k,v])=>k!=='__proto__'&&k!=='constructor'&&check(k,v)));
         const customRooms=Array.isArray(value.customRooms)?value.customRooms.filter(r=>r&&safeId(r.id)&&r.id.startsWith('local_')&&typeof r.name==='string'&&r.name.trim()).slice(0,100).map(r=>({id:r.id,name:r.name.slice(0,80),type:typeof r.type==='string'?r.type:'other'})):[];
-        return {...value,customRooms,roomNames:safeMap(value.roomNames,(k,v)=>safeId(k)&&typeof v==='string'&&v.trim()),roomTypes:safeMap(value.roomTypes,(k,v)=>safeId(k)&&typeof v==='string'),roomTemperatures:safeMap(value.roomTemperatures,(k,v)=>safeId(k)&&entityList([v],['sensor']).length),deviceSelection:safeMap(value.deviceSelection,(k,v)=>/^(light|cover|valve|thermostat|camera|appliance):[a-zA-Z0-9_.:-]+$/.test(k)&&typeof v==='boolean'),deviceMode:value.deviceMode==='manual'?'manual':'auto',hiddenRooms:Array.isArray(value.hiddenRooms)?value.hiddenRooms.filter(r=>safeId(r)||r==='other'):[],images:value.images&&typeof value.images==='object'?value.images:{},roomOverrides:Object.fromEntries(Object.entries(value.roomOverrides||{}).filter(([id,room])=>safeId(room)||room==='other')),extraLights:entityList(value.extraLights,['switch'])};
+        const applianceSetup=safeMap(value.applianceSetup,(k,v)=>/^[a-zA-Z0-9_.:-]+$/.test(k)&&v&&typeof v==='object'&&!Array.isArray(v));
+        return {...value,applianceSetup,customRooms,roomNames:safeMap(value.roomNames,(k,v)=>safeId(k)&&typeof v==='string'&&v.trim()),roomTypes:safeMap(value.roomTypes,(k,v)=>safeId(k)&&typeof v==='string'),roomTemperatures:safeMap(value.roomTemperatures,(k,v)=>safeId(k)&&entityList([v],['sensor']).length),deviceSelection:safeMap(value.deviceSelection,(k,v)=>/^(light|cover|valve|thermostat|camera|appliance):[a-zA-Z0-9_.:-]+$/.test(k)&&typeof v==='boolean'),deviceMode:value.deviceMode==='manual'?'manual':'auto',hiddenRooms:Array.isArray(value.hiddenRooms)?value.hiddenRooms.filter(r=>safeId(r)||r==='other'):[],images:value.images&&typeof value.images==='object'?value.images:{},roomOverrides:Object.fromEntries(Object.entries(value.roomOverrides||{}).filter(([id,room])=>safeId(room)||room==='other')),extraLights:entityList(value.extraLights,['switch'])};
       }catch{return {};}
     }
     savePrefs(){try{localStorage.setItem(this.prefKey,JSON.stringify(this.prefs));return true;}catch{return false;}}
@@ -2063,9 +2064,21 @@
       const v=this.prefs?.deviceSelection?.[kind+':'+id];
       return typeof v==='boolean'?v:this.prefs?.deviceMode==='manual'?false:!!auto;
     }
+    applianceKind(id){
+      // Use HA's entity identity, friendly name and parent device name, not local display names.
+      return byType(id+' '+this.name(id)+' '+(this.deviceRecord(id)?.name||''),MEDIA_TYPES);
+    }
+    mappedRelayIds(){
+      const configured=(Array.isArray(this.config?.appliances)?this.config.appliances:[]).map(a=>a?.switch);
+      const local=Object.values(this.prefs?.applianceSetup||{}).map(a=>a?.switch);
+      return new Set(entityList([...configured,...local],['switch']));
+    }
     lightCandidates(){
       const extra=new Set([...entityList(this.config?.extra_lights,['switch']),...entityList(this.prefs?.extraLights,['switch'])]);
-      return Object.keys(this.states).filter(id=>['light','switch'].includes(domain(id))).map(id=>({id,auto:extra.has(id)||(domain(id)==='light'&&this.autoVisible(id))}));
+      const relays=this.mappedRelayIds();
+      return Object.keys(this.states).filter(id=>['light','switch'].includes(domain(id))&&!relays.has(id)&&!this.applianceKind(id)).map(id=>({
+        id,auto:extra.has(id)||(domain(id)==='light'&&this.autoVisible(id)&&!['outlet','switch'].includes(attrs(this.st(id)).device_class))
+      }));
     }
     eligibleLight(id){const row=this.lightCandidates().find(r=>r.id===id);return !!row&&this.selectedDevice('light',id,row.auto);}
     lights(){return this.lightCandidates().filter(r=>this.selectedDevice('light',r.id,r.auto)).map(({id})=>({id,name:this.name(id),room:this.roomFor(id),state:this.st(id),kind:'light'}));}
@@ -2105,35 +2118,59 @@
       const configured=Array.isArray(this.config?.appliances)?this.config.appliances:[];
       const used=new Set(),entries=[];
       const kindFor=(text,key)=>MEDIA_TYPES.find(t=>t.key===key)||byType(text,MEDIA_TYPES)||{key:'',icon:'mdi:power-plug-outline'};
+      const relayList=Object.keys(this.states).filter(id=>domain(id)==='switch'&&this.applianceKind(id));
+      const stem=id=>String(id||'').split('.')[1]?.replace(/_(?:active_power|power|potenza|power_consumption|potenza_assorbita|watt)$/i,'');
+      const nearRelay=(id,kind)=>{
+        const exact=relayList.filter(sw=>this.applianceKind(sw)?.key===kind&&(stem(id)===stem(sw)||(this.entityRecord(id)?.device_id&&this.entityRecord(id)?.device_id===this.entityRecord(sw)?.device_id)));
+        return exact.length===1?exact[0]:null;
+      };
       for(const a of configured){
         if(!a||typeof a.name!=='string'||!a.name.trim())continue;
         const primary=entityList(Array.isArray(a.power)?a.power:[a.power],['sensor']);
         const key=typeof a.id==='string'&&safeId(a.id)?a.id:primary[0]||'';
         if(!key||used.has(key))continue;
-        const kind=kindFor(a.name,a.kind),sw=entityList([a.switch],['switch'])[0];
+        const kind=kindFor(a.name,a.kind),sw=entityList([a.switch],['switch'])[0]||'';
         if(primary.some(x=>entries.some(e=>e.power.includes(x))))continue;
         used.add(key);
         const first=primary[0]||sw,automaticRoom=this.validRoom(a.room)?a.room:this.roomFor(first,true),manual=this.prefs?.roomOverrides?.['appliance:'+key];
-        const safeSwitch=sw&&this.st(sw)&&!this.eligibleLight(sw)&&!entries.some(e=>e.switch===sw)?sw:null;
-        entries.push({key,auto:true,name:a.name,mediaKey:kind.key,icon:kind.icon,room:this.validRoom(manual)?manual:automaticRoom,automaticRoom,power:primary,switch:safeSwitch,today:this.kWh(entityList([a.today],['sensor'])[0]),month:this.kWh(entityList([a.month],['sensor'])[0])});
+        entries.push({key,auto:true,name:a.name,mediaKey:kind.key,icon:kind.icon,room:this.validRoom(manual)?manual:automaticRoom,automaticRoom,power:primary,suggestedSwitch:sw||nearRelay(primary[0],kind.key),setup:{switch:sw,today:entityList([a.today],['sensor'])[0]||'',month:entityList([a.month],['sensor'])[0]||''}});
       }
-      // Inventory includes all power meters, but only unique, clearly recognised
-      // appliance meters are proposed automatically. Other meters are read-only opt-in.
+      // Recognised appliances with duplicate meter entities are not counted twice.
+      // Prefer a unique meter sharing its relay's device ID or entity-ID stem.
       const candidates=[],groups=new Map();
       for(const [id,st] of Object.entries(this.states)){
         if(domain(id)!=='sensor'||!['w','kw'].includes(String(attrs(st).unit_of_measurement||'').toLowerCase())||entries.some(e=>e.power.includes(id)))continue;
-        const kind=kindFor(id+' '+this.name(id)+' '+(this.deviceRecord(id)?.name||''));
-        const room=this.roomFor(id,true),group=kind.key+'|'+room;
-        const row={id,kind,room,group};candidates.push(row);
+        const kind=this.applianceKind(id)||{key:'',icon:'mdi:power-plug-outline'};
+        const room=this.roomFor(id,true),group=kind.key+'|'+room,suggestedSwitch=nearRelay(id,kind.key);
+        const row={id,kind,room,group,suggestedSwitch};candidates.push(row);
         if(!groups.has(group))groups.set(group,[]);groups.get(group).push(row);
       }
-      for(const {id,kind,room,group} of candidates){
+      for(const {id,kind,room,group,suggestedSwitch} of candidates){
         if(used.has(id))continue;
-        const auto=this.config?.auto_appliances!==false&&!!kind.key&&this.autoVisible(id)&&groups.get(group).filter(r=>this.autoVisible(r.id)).length===1&&!entries.some(a=>a.auto&&a.mediaKey===kind.key&&a.automaticRoom===room);
+        const visible=groups.get(group).filter(r=>this.autoVisible(r.id));
+        const matched=visible.filter(r=>r.suggestedSwitch);
+        const already=entries.some(a=>a.auto&&a.mediaKey===kind.key&&a.automaticRoom===room);
+        const unassignedDuplicate=room==='other'&&candidates.some(r=>r.kind.key===kind.key&&r.room!=='other'&&this.autoVisible(r.id));
+        const auto=this.config?.auto_appliances!==false&&!!kind.key&&this.autoVisible(id)&&!already&&!unassignedDuplicate&&(visible.length===1||(matched.length===1&&matched[0].id===id));
         const manual=this.prefs?.roomOverrides?.['appliance:'+id];
-        entries.push({key:id,auto,name:this.name(id),mediaKey:kind.key,icon:kind.icon,room:this.validRoom(manual)?manual:room,automaticRoom:room,power:[id],switch:null,today:null,month:null});
+        entries.push({key:id,auto,name:this.name(id).replace(/\s+(?:potenza|power|watt)$/i,''),mediaKey:kind.key,icon:kind.icon,room:this.validRoom(manual)?manual:room,automaticRoom:room,power:[id],suggestedSwitch,setup:{switch:'',today:'',month:''}});
       }
-      return entries.map(a=>({...a,powerNow:this.powerOf(a)}));
+      // Offer switch-only appliances when no matching power meter exists. They are opt-in
+      // and the relay must be explicitly assigned; discovering a switch does not activate control.
+      for(const sw of relayList){
+        const kind=this.applianceKind(sw),room=this.roomFor(sw,true);
+        if(entries.some(a=>a.suggestedSwitch===sw||(a.mediaKey===kind.key&&(a.automaticRoom===room||a.automaticRoom==='other'||room==='other'))))continue;
+        const manual=this.prefs?.roomOverrides?.['appliance:'+sw];
+        entries.push({key:sw,auto:false,name:this.name(sw),mediaKey:kind.key,icon:kind.icon,room:this.validRoom(manual)?manual:room,automaticRoom:room,power:[],suggestedSwitch:sw,setup:{switch:'',today:'',month:''}});
+      }
+      const bound=new Set();
+      return entries.map(a=>{
+        const local=this.prefs?.applianceSetup?.[a.key]||{},setup={...a.setup,...local},kind=kindFor(a.name,setup.kind||a.mediaKey);
+        const sw=entityList([setup.switch],['switch'])[0];
+        // An explicitly mapped relay is reserved for appliance control, never lighting.
+        const safeSwitch=sw&&this.st(sw)&&!bound.has(sw)?sw:null;if(safeSwitch)bound.add(safeSwitch);
+        return {...a,name:typeof setup.name==='string'&&setup.name.trim()?setup.name.trim().slice(0,100):a.name,mediaKey:kind.key,icon:kind.icon,setup,switch:safeSwitch,today:this.kWh(entityList([setup.today],['sensor'])[0]),month:this.kWh(entityList([setup.month],['sensor'])[0]),powerNow:this.powerOf(a)};
+      });
     }
     appliances(){return this.applianceCandidates().filter(a=>this.selectedDevice('appliance',a.key,a.auto));}
     cameraCandidates(){
@@ -2395,7 +2432,7 @@
     }
     applianceTile(a){
       const s=this.st(a.switch),active=(a.powerNow.value||0)>5,has=OK(s);
-      return `<div class="cn-device" data-plan-appliance-key="${ESC(a.key)}">${this.deviceHeading(a.icon,a.name,a.powerNow.value===null?'Potenza non disponibile':this.fmt(a.powerNow.value,0)+' W'+(active?' · In uso':''),this.st(a.powerNow.id)?a.powerNow.id:'',a.mediaKey,active)}
+      return `<div class="cn-device" data-plan-appliance-key="${ESC(a.key)}">${this.deviceHeading(a.icon,a.name,a.powerNow.value===null?'Potenza non disponibile':this.fmt(a.powerNow.value,0)+' W'+(active?' · In uso':''),this.st(a.powerNow.id)?a.powerNow.id:(a.switch||''),a.mediaKey,active)}
       <div class="cn-mini-metrics"><span>Oggi<strong>${a.today===null?'—':this.fmt(a.today,2)+' kWh'}</strong></span><span>Mese<strong>${a.month===null?'—':this.fmt(a.month,2)+' kWh'}</strong></span></div>
       ${a.switch?B(s?.state==='on'?'Spegni presa':'Accendi presa','toggle-appliance',a.switch,'cn-control',!has||this.busy.has(a.switch)):B('Dettagli energia','page','energy','cn-control')}</div>`;
     }
@@ -2471,7 +2508,7 @@
         ['valve',this.tr('Valvole termosifoni','Radiator valves'),this.valveCandidates().map(r=>entityRow('valve',r))],
         ['thermostat',this.tr('Termostati','Thermostats'),this.thermostatCandidates().map(r=>entityRow('thermostat',r))],
         ['camera',this.tr('Telecamere','Cameras'),this.cameraCandidates().map(r=>entityRow('camera',r))],
-        ['appliance',this.tr('Elettrodomestici e misuratori','Appliances and meters'),this.applianceCandidates().map(a=>({id:a.key,key:'appliance:'+a.key,assignment:'appliance:'+a.key,name:a.name,auto:a.auto,automaticRoom:a.automaticRoom,available:a.powerNow.value!==null,detail:a.powerNow.id||a.key}))]
+        ['appliance',this.tr('Elettrodomestici e misuratori','Appliances and meters'),this.applianceCandidates().map(a=>({id:a.key,key:'appliance:'+a.key,assignment:'appliance:'+a.key,name:a.name,auto:a.auto,automaticRoom:a.automaticRoom,available:a.powerNow.value!==null||OK(this.st(a.switch)),detail:a.powerNow.id||a.suggestedSwitch||a.key,appliance:a}))]
       ];
     }
     inventoryRows(){return this.inventoryGroups().flatMap(([, , rows])=>rows);}
@@ -2504,6 +2541,24 @@
       <p class="cn-muted">${this.tr('Nascondere una stanza non disattiva i suoi dispositivi. Per escluderli anche dai riepiloghi, usa la scheda Dispositivi.','Hiding a room does not disable its devices. Exclude devices from summaries on the Devices tab.')}</p>
       <div class="cn-settings-actions">${B(this.tr('Continua: scegli dispositivi','Continue: choose devices'),'setup-tab','devices','cn-primary')}</div></section>`;
     }
+    renderApplianceEditor(a){
+      if(!a)return '';
+      const setup=a.setup||{},label=(it,en)=>this.tr(it,en),kindItems=[['frigorifero','Frigorifero','Refrigerator'],['forno','Forno','Oven'],['lavastoviglie','Lavastoviglie','Dishwasher'],['scaldabagno','Scaldabagno','Water heater'],['lavatrice','Lavatrice','Washer'],['asciugatrice','Asciugatrice','Dryer']];
+      const sensors=Object.keys(this.states).filter(id=>domain(id)==='sensor'&&['wh','kwh','mwh'].includes(String(attrs(this.st(id)).unit_of_measurement||'').toLowerCase()));
+      const switches=Object.keys(this.states).filter(id=>domain(id)==='switch');
+      const sort=(ids,field)=>ids.sort((x,y)=>{
+        const score=id=>(a.suggestedSwitch===id?100:0)+(this.applianceKind(id)?.key===a.mediaKey?20:0)+(this.roomFor(id,true)===a.automaticRoom?5:0)+(field==='today'&&/giornalier|daily|today|oggi/.test(NORMAL(id+' '+this.name(id)))?10:0)+(field==='month'&&/mensil|monthly|mese/.test(NORMAL(id+' '+this.name(id)))?10:0);
+        return score(y)-score(x)||this.name(x).localeCompare(this.name(y));
+      });
+      const field=(title,key,list)=>`<label class="cn-field">${ESC(title)}<select data-appliance-key="${ESC(a.key)}" data-appliance-field="${key}"><option value="">${label('Non associato','Not assigned')}</option>${sort([...list],key).map(id=>`<option value="${ESC(id)}" ${setup[key]===id?'selected':''}>${a.suggestedSwitch===id?'★ ':''}${ESC(this.name(id))} · ${ESC(id)}</option>`).join('')}</select></label>`;
+      return `<div class="cn-appliance-editor"><label class="cn-field">${label('Nome da visualizzare','Display name')}<input data-appliance-key="${ESC(a.key)}" data-appliance-field="name" maxlength="100" value="${ESC(a.name)}"></label>
+        <label class="cn-field">${label('Tipo di elettrodomestico','Appliance type')}<select data-appliance-key="${ESC(a.key)}" data-appliance-field="kind"><option value="">${label('Automatico','Automatic')}</option>${kindItems.map(([id,it,en])=>`<option value="${id}" ${a.mediaKey===id?'selected':''}>${label(it,en)}</option>`).join('')}</select></label>
+        ${field(label('Consumo giornaliero (kWh)','Daily energy (kWh)'),'today',sensors)}
+        ${field(label('Consumo mensile (kWh)','Monthly energy (kWh)'),'month',sensors)}
+        ${field(label('Interruttore / presa','Switch / plug'),'switch',switches)}
+        <p class="cn-muted">${label('Scegli sensori che misurano il periodo indicato, non il totale storico. La presa resta di sola lettura finché non la associ esplicitamente; spegnerla può interrompere un ciclo.','Choose meters for the indicated period, not lifetime totals. No plug control is enabled until explicitly assigned; switching it off can interrupt a cycle.')}</p>
+      </div>`;
+    }
     renderDeviceSetup(){
       const groups=this.inventoryGroups(),total=groups.flatMap(([, , rows])=>rows),manual=this.prefs.deviceMode==='manual';
       const opts=[...this.roomDefinitions().map(r=>[r.id,r.name]),['other',this.tr('Da associare','Unassigned')]];
@@ -2513,12 +2568,12 @@
         <div class="cn-setup-toolbar">${B(this.tr('Azzera selezione','Clear selection'),'clear-devices','','cn-secondary')}${B(this.tr('Ripristina suggerimenti','Restore suggestions'),'restore-devices','','cn-secondary')}${B(this.tr('Aggiorna elenco','Refresh list'),'refresh-inventory','','cn-control')}</div>
         <div class="cn-setup-filter"><label class="cn-field">${this.tr('Cerca nome o entità','Search name or entity')}<input data-inventory-search value="${ESC(this.inventoryQuery)}" placeholder="${this.tr('Es. lavatrice','e.g. washer')}"></label><label class="cn-field">${this.tr('Categoria','Category')}<select data-inventory-category><option value="all">${this.tr('Tutte','All')}</option>${groups.map(([id,label])=>`<option value="${id}" ${this.inventoryCategory===id?'selected':''}>${ESC(label)}</option>`).join('')}</select></label></div>
         <p data-inventory-count class="cn-muted">${total.filter(r=>this.inventoryChecked(r)).length} / ${total.length} ${this.tr('selezionati','selected')}</p>
-        <p class="cn-muted">${this.tr('Seleziona switch e cover solo se comandano davvero luci e tapparelle. I misuratori aggiunti manualmente sono di sola lettura; evita di selezionare due sensori dello stesso consumo.','Select switches and covers only if they actually control lights and blinds. Manually added power meters are read-only; avoid selecting two meters for the same load.')}</p>
+        <p class="cn-muted">${this.tr('Seleziona switch e cover solo se comandano davvero luci e tapparelle. Configura la presa e i consumi dal pannello di ogni elettrodomestico. Evita di selezionare due sensori dello stesso consumo.','Select switches and covers only if they actually control lights and blinds. Set the plug and energy meters in each appliance panel. Avoid selecting two meters for the same load.')}</p>
         <div class="cn-inventory">${groups.map(([kind,label,rows])=>`<section data-inventory-group="${kind}" class="cn-assignment-group"><h3>${ESC(label)}</h3>${rows.sort((a,b)=>a.name.localeCompare(b.name)).map(r=>{
           const selected=this.inventoryChecked(r),room=this.prefs.roomOverrides?.[r.assignment]||'';
           const tag=r.auto?this.tr('Suggerito','Suggested'):this.tr('Su scelta','Opt-in');
           return `<div data-inventory-row data-category="${kind}" data-search="${ESC(NORMAL(r.name+' '+r.id+' '+(r.detail||'')+' '+this.roomName(r.automaticRoom)))}" class="cn-inventory-row ${selected?'is-selected':''}"><label class="cn-device-select"><input type="checkbox" data-device-select="${ESC(r.key)}" ${selected?'checked':''}><span><strong>${ESC(r.name)}</strong><small>${ESC(r.detail||r.id)}</small><small>${ESC(tag)}${r.available?'':' · '+this.tr('Non disponibile','Unavailable')}${domain(r.id)==='switch'?' · switch':''}</small></span></label>
-          <label class="cn-field cn-inventory-room">${this.tr('Ambiente','Room')}<select data-room-assignment="${ESC(r.assignment)}"><option value="" ${!room?'selected':''}>${this.tr('Auto','Auto')} · ${ESC(this.roomName(r.automaticRoom))}</option>${opts.map(([id,n])=>`<option value="${ESC(id)}" ${room===id?'selected':''}>${ESC(n)}</option>`).join('')}</select></label></div>`;
+          <label class="cn-field cn-inventory-room">${this.tr('Ambiente','Room')}<select data-room-assignment="${ESC(r.assignment)}"><option value="" ${!room?'selected':''}>${this.tr('Auto','Auto')} · ${ESC(this.roomName(r.automaticRoom))}</option>${opts.map(([id,n])=>`<option value="${ESC(id)}" ${room===id?'selected':''}>${ESC(n)}</option>`).join('')}</select></label>${kind==='appliance'?B(ICON('mdi:tune-variant')+' '+this.tr('Configura elettrodomestico','Configure appliance'),'edit-appliance',r.id,'cn-control cn-appliance-setup-button'):''}${kind==='appliance'&&this.applianceEditorKey===r.id?this.renderApplianceEditor(r.appliance):''}</div>`;
         }).join('')||'<p class="cn-muted">'+this.tr('Nessuna entità','No entities')+'</p>'}</section>`).join('')}</div>
         <p class="cn-muted" data-inventory-empty hidden>${this.tr('Nessun risultato.','No results.')}</p>
         <div class="cn-settings-actions">${B(this.tr('Vai alla Home','Go to Home'),'page','home','cn-primary')}</div></section>`;
@@ -2544,6 +2599,22 @@
       if(d.inventorySearch!==undefined){this.inventoryQuery=el.value;this.applyInventoryFilter();return;}
       if(e.type!=='change')return;
       if(d.inventoryCategory!==undefined){this.inventoryCategory=el.value;this.applyInventoryFilter();return;}
+      if(d.applianceKey&&d.applianceField){
+        const a=this.applianceCandidates().find(r=>r.key===d.applianceKey);
+        const field=d.applianceField;if(!a||!['name','kind','today','month','switch'].includes(field))return;
+        let v=String(el.value||'').trim();
+        if(field==='name')v=v.slice(0,100);
+        if(field==='kind'&&v&&!MEDIA_TYPES.some(k=>k.key===v))return;
+        if(['today','month'].includes(field)&&v&&(domain(v)!=='sensor'||!['wh','kwh','mwh'].includes(String(attrs(this.st(v)).unit_of_measurement||'').toLowerCase())))return;
+        if(field==='switch'&&v){
+          if(domain(v)!=='switch'||!this.st(v))return;
+          if(this.applianceCandidates().some(r=>r.key!==a.key&&r.setup?.switch===v)){this.toast(this.tr('Presa già associata a un altro elettrodomestico','Plug already assigned to another appliance'),true);el.value=a.setup?.switch||'';return;}
+          if(!window.confirm(this.tr('Associare questa presa all’elettrodomestico? I comandi saranno disponibili nella sua scheda, non tra le luci.','Assign this plug to the appliance? Controls will appear on the appliance card, not among lights.'))){el.value=a.setup?.switch||'';return;}
+        }
+        const previous=this.prefs.applianceSetup||{};
+        this.prefs.applianceSetup={...previous,[a.key]:{...(previous[a.key]||{}),[field]:v}};
+        this.saveSetup(field!=='name');return;
+      }
       if(d.deviceSelect){
         const row=this.inventoryRows().find(r=>r.key===d.deviceSelect);if(!row)return;
         this.prefs.deviceSelection={...this.prefs.deviceSelection,[row.key]:!!el.checked};this.saveSetup(true);return;
@@ -2605,6 +2676,7 @@
         }
         this.savePrefs();if(this.page==='security'){this.q('.cn-shell').dataset.theme=this.prefs.theme;this.renderHeader(this.summary());}else this.render(true);return;
       }
+      if(act==='edit-appliance'){if(!this.applianceCandidates().some(a=>a.key===id))return;this.applianceEditorKey=this.applianceEditorKey===id?'':id;this.render(true);return;}
       if(act==='setup-tab'){if(['rooms','devices','appearance'].includes(id)){this.settingsTab=id;this.render(true);}return;}
       if(act==='refresh-inventory'){this.render(true);return;}
       if(act==='device-mode'){
@@ -3014,6 +3086,11 @@
     .cn-device-select strong,.cn-device-select small{display:block;overflow-wrap:anywhere;line-height:1.4}
     .cn-device-select strong{font-size:13px}.cn-device-select small{font-size:10px;color:var(--muted)}
     .cn-inventory-room{margin:0}.cn-inventory-room select{font-size:12px}
+    .cn-appliance-setup-button{grid-column:1/-1;justify-self:start}
+    .cn-appliance-editor{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 12px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+    .cn-appliance-editor .cn-field{margin:0}
+    .cn-appliance-editor p{grid-column:1/-1}
+    @media(max-width:650px){.cn-appliance-editor{grid-template-columns:1fr}}
     @media(max-width:650px){.cn-inventory-row,.cn-setup-create,.cn-setup-filter{grid-template-columns:1fr;gap:5px}.cn-setup-create .cn-primary{margin:0 0 8px}.cn-setup-tabs .cn-control{padding:9px 5px;font-size:11px}}
 
     @media(prefers-reduced-motion:reduce){*{transition:none!important}}

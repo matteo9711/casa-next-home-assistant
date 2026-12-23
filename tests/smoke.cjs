@@ -113,8 +113,51 @@ function click(action,id=''){return card.handleClick({target:{closest:()=>({data
  assert.equal(manual.roomDefinitions().length,1);assert.equal(manual.roomFor('light.reading_lamp'),'custom');assert.equal(manual.summary().appliances.length,0);
  assert.match(manual.q('.cn-content').innerHTML,/La tua casa/);assert.doesNotMatch(manual.q('.cn-content').innerHTML,/Your home/);
  const blank=build({profile:'blank'});blank.hass={...hass,states:{},areas:{},entities:{},devices:{}};blank.render(true);assert.equal(blank.summary().power.value,null);assert.match(blank.q('.cn-content').innerHTML,/No areas detected/);
+ // Regression: appliance relays and HA light-domain aliases must never become lighting.
+ areas.example_laundry={area_id:'example_laundry',name:'Laundry'};
+ add('switch.demo_washer','off',{friendly_name:'Lavatrice'},'example_laundry','demo_washer_device');
+ add('light.demo_washer_alias','off',{friendly_name:'Lavatrice'},'example_laundry','demo_washer_device');
+ add('switch.demo_dryer','off',{friendly_name:'Asciugatrice'},'example_laundry','demo_dryer_device');
+ add('light.demo_dryer_alias','off',{friendly_name:'Asciugatrice'},'example_laundry','demo_dryer_device');
+ add('light.demo_ceiling','on',{friendly_name:'Ceiling light'},'example_laundry');
+ add('sensor.demo_washer_power',123,{friendly_name:'Washing machine power',unit_of_measurement:'W'},'example_laundry','demo_washer_device');
+ add('sensor.demo_washer_backup_power',123,{friendly_name:'Washing machine backup power',unit_of_measurement:'W'},'example_laundry','demo_backup_meter');
+ add('sensor.demo_washer_daily',1.14,{friendly_name:'Washing machine daily',unit_of_measurement:'kWh'},'example_laundry');
+ add('sensor.demo_washer_monthly',6.3,{friendly_name:'Washing machine monthly',unit_of_measurement:'kWh'},'example_laundry');
+ const fixed=build({profile:'regression-appliance',language:'it',extra_lights:['switch.demo_washer','switch.demo_dryer']});
+ const forbidden=['switch.demo_washer','switch.demo_dryer','light.demo_washer_alias','light.demo_dryer_alias'];
+ fixed.prefs.deviceSelection=Object.fromEntries(forbidden.map(id=>['light:'+id,true]));
+ assert.ok(fixed.lights().some(l=>l.id==='light.demo_ceiling'));
+ assert.ok(!fixed.lights().some(l=>forbidden.includes(l.id)));
+ assert.ok(!fixed.lightCandidates().some(r=>forbidden.includes(r.id)));
+ const fixedClick=(action,id='')=>fixed.handleClick({target:{closest:()=>({dataset:{action,id},disabled:false})}});
+ const noLightCalls=calls.length;for(const id of forbidden)await fixedClick('toggle-light',id);assert.equal(calls.length,noLightCalls);
+ const washer=fixed.appliances().find(a=>a.key==='sensor.demo_washer_power');assert.ok(washer);
+ assert.equal(washer.switch,null);assert.equal(washer.suggestedSwitch,'switch.demo_washer');
+ assert.ok(!fixed.appliances().some(a=>a.key==='sensor.demo_washer_backup_power'));
+ assert.ok(fixed.applianceCandidates().some(a=>a.key==='switch.demo_dryer'&&!a.auto));
+ await fixedClick('page','settings');await fixedClick('setup-tab','devices');await fixedClick('edit-appliance',washer.key);
+ assert.match(fixed.q('.cn-content').innerHTML,/Consumo giornaliero/);
+ const setField=(key,field,value)=>fixed.input({type:'change',target:{dataset:{applianceKey:key,applianceField:field},value}});
+ setField(washer.key,'name','Lavatrice');
+ setField(washer.key,'today','sensor.demo_washer_daily');setField(washer.key,'month','sensor.demo_washer_monthly');
+ setField(washer.key,'switch','switch.demo_washer');
+ let configuredWasher=fixed.appliances().find(a=>a.key===washer.key);
+ assert.equal(configuredWasher.name,'Lavatrice');assert.equal(configuredWasher.today,1.14);assert.equal(configuredWasher.month,6.3);assert.equal(configuredWasher.switch,'switch.demo_washer');
+ assert.equal(calls.length,noLightCalls);
+ // Assigning a switch already used by another appliance is rejected.
+ setField('switch.demo_dryer','switch','switch.demo_washer');assert.equal(fixed.applianceCandidates().find(a=>a.key==='switch.demo_dryer').switch,null);
+ // Explicit plug link does not send a command. Only the appliance control can operate it.
+ await fixedClick('toggle-appliance','switch.demo_washer');assert.deepEqual(calls.at(-1),['switch','turn_on',{entity_id:'switch.demo_washer'}]);
+ const afterClick=calls.length;
+ window.confirm=()=>false;states['switch.demo_washer'].state='on';
+ await fixedClick('toggle-appliance','switch.demo_washer');assert.equal(calls.length,afterClick);window.confirm=()=>true;
+ const freshFixed=build({profile:'regression-appliance',language:'it',extra_lights:['switch.demo_washer']});
+ assert.equal(freshFixed.appliances().find(a=>a.key===washer.key).switch,'switch.demo_washer');
+ assert.ok(!freshFixed.lights().some(l=>forbidden.includes(l.id)));
+ fixed.disconnectedCallback();freshFixed.disconnectedCallback();
  // Ensure no previous personal data or legacy custom tag is shipped.
  assert.doesNotMatch(source,/192\.168\.|casa_next_v1_prefs|PERSONAL_PLAN|customElements\.define\('casa-next-v2'/i);
  for(const c of [card,manual,blank]){clearTimeout(c.renderTimer);clearTimeout(c.toastTimer);c.disconnectedCallback();}
- console.log('PASS: generic areas; safe controls; manual selections and new device exclusion; local rooms, renaming and temperature mapping; browser persistence; duplicate suppression; read-only power meters; English and Italian; 3D navigation; cameras; empty states; privacy.');
+ console.log('PASS: appliance classification and explicit relay/energy configuration; generic areas; safe controls; manual selections and new device exclusion; local rooms, renaming and temperature mapping; browser persistence; duplicate suppression; read-only power meters; English and Italian; 3D navigation; cameras; empty states; privacy.');
 })().catch(err=>{console.error(err);process.exit(1);});
