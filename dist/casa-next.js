@@ -1,10 +1,10 @@
 /* CASA NEXT COMMUNITY · Home Assistant dashboard
-   Public beta 1.0.0-beta.1 — standalone, bundled assets; no external runtime dependencies.
+   Public beta 1.0.0-beta.2 — standalone, bundled assets; no external runtime dependencies.
    Reads the current HA instance only; sends service calls only after user interaction.
 */
 (() => {
   'use strict';
-  const VERSION = '1.0.0-beta.1';
+  const VERSION = '1.0.0-beta.2';
   const THEMES=['light','dark'];
   // Immagini e GIF integrate, nessun download o risorsa esterna.
   const DEVICE_MEDIA = /* DEVICE_MEDIA_BEGIN */ {
@@ -1613,7 +1613,7 @@
   const attrs=s=>s?.attributes||{};
   const EN={
   "Modello schematico, non in scala. Personalizza la disposizione nello YAML.": "Schematic model, not to scale. Customize the layout in YAML.",
-  "Nessun ambiente rilevato. Crea aree in Home Assistant o configura rooms nello YAML.": "No areas detected. Create areas in Home Assistant or configure rooms in YAML.",
+  "Nessun ambiente rilevato. Apri Impostazioni per aggiungere stanze.": "No areas detected. Open Settings to add rooms.",
   "Seleziona solo gli interruttori che controllano realmente una luce. Le entità light vengono rilevate automaticamente.": "Select only switches that actually control a light. Light entities are detected automatically.",
   "Se un dispositivo compare nella stanza sbagliata, scegli l'ambiente corretto. Le modifiche riguardano solo questa plancia e questo browser.": "If a device appears in the wrong room, select the correct area. Changes apply only to this dashboard and browser.",
   "Carica le tue foto nella cartella www di Home Assistant e indica il percorso /local/… . Le stanze senza foto usano le icone.": "Upload your photos to Home Assistant's www folder and specify the /local/… path. Rooms without photos use icons.",
@@ -1928,6 +1928,7 @@
       this.cameraCards=this.cameraCards||[];
       this.cameraToken=this.cameraToken||0;
       this.prefs=this.readPrefs();
+      this.settingsTab=this.settingsTab||'rooms';this.inventoryQuery=this.inventoryQuery||'';this.inventoryCategory=this.inventoryCategory||'all';
       this.planView=this.planView||{yaw:Math.PI/4,pitch:.6,zoom:1,mode:'solid'};
       this.planSelected=this.planSelected||'';
       // Mantiene le preferenze delle stanze; sostituisce il tema HUD con uno moderno e sobrio.
@@ -1949,6 +1950,7 @@
       }
       this.render(true);
     }
+    tr(it,en){return this.locale==='it-IT'?it:en;}
     get locale(){return this.config?.language==='it'||(!this.config?.language&&String(this._hass?.language||this._hass?.locale?.language||'en').startsWith('it'))?'it-IT':'en-US';}
     t(v){return this.locale==='it-IT'?String(v):String(v).replace(enPlainPattern,m=>EN[m]);}
     ui(html){
@@ -1998,7 +2000,9 @@
       try{
         const value=JSON.parse(localStorage.getItem(this.prefKey)||'{}');
         if(!value||typeof value!=='object'||Array.isArray(value))return {};
-        return {...value,hiddenRooms:Array.isArray(value.hiddenRooms)?value.hiddenRooms.filter(r=>safeId(r)||r==='other'):[],images:value.images&&typeof value.images==='object'?value.images:{},roomOverrides:Object.fromEntries(Object.entries(value.roomOverrides||{}).filter(([id,room])=>safeId(room)||room==='other')),extraLights:entityList(value.extraLights,['switch'])};
+        const safeMap=(obj,check)=>Object.fromEntries(Object.entries(obj&&typeof obj==='object'?obj:{}).filter(([k,v])=>k!=='__proto__'&&k!=='constructor'&&check(k,v)));
+        const customRooms=Array.isArray(value.customRooms)?value.customRooms.filter(r=>r&&safeId(r.id)&&r.id.startsWith('local_')&&typeof r.name==='string'&&r.name.trim()).slice(0,100).map(r=>({id:r.id,name:r.name.slice(0,80),type:typeof r.type==='string'?r.type:'other'})):[];
+        return {...value,customRooms,roomNames:safeMap(value.roomNames,(k,v)=>safeId(k)&&typeof v==='string'&&v.trim()),roomTypes:safeMap(value.roomTypes,(k,v)=>safeId(k)&&typeof v==='string'),roomTemperatures:safeMap(value.roomTemperatures,(k,v)=>safeId(k)&&entityList([v],['sensor']).length),deviceSelection:safeMap(value.deviceSelection,(k,v)=>/^(light|cover|valve|thermostat|camera|appliance):[a-zA-Z0-9_.:-]+$/.test(k)&&typeof v==='boolean'),deviceMode:value.deviceMode==='manual'?'manual':'auto',hiddenRooms:Array.isArray(value.hiddenRooms)?value.hiddenRooms.filter(r=>safeId(r)||r==='other'):[],images:value.images&&typeof value.images==='object'?value.images:{},roomOverrides:Object.fromEntries(Object.entries(value.roomOverrides||{}).filter(([id,room])=>safeId(room)||room==='other')),extraLights:entityList(value.extraLights,['switch'])};
       }catch{return {};}
     }
     savePrefs(){try{localStorage.setItem(this.prefKey,JSON.stringify(this.prefs));return true;}catch{return false;}}
@@ -2028,11 +2032,13 @@
     roomDefinitions(){
       const areas=this.areaRecords?.size?[...this.areaRecords.values()]:Object.entries(this._hass?.areas||{}).map(([id,a])=>({...a,area_id:a.area_id||id}));
       const custom=Array.isArray(this.config?.rooms)?this.config.rooms.filter(r=>r&&safeId(r.id)&&typeof r.name==='string'&&r.name.trim()):[];
-      const source=custom.length?custom:areas.filter(a=>safeId(a.area_id||a.id)&&typeof a.name==='string').map(a=>({id:a.area_id||a.id,name:a.name,area_id:a.area_id||a.id,icon:a.icon}));
+      const source=[...(custom.length?custom:areas.filter(a=>safeId(a.area_id||a.id)&&typeof a.name==='string').map(a=>({id:a.area_id||a.id,name:a.name,area_id:a.area_id||a.id,icon:a.icon}))),...(this.prefs?.customRooms||[])];
       const used=new Set();
       return source.filter(r=>{if(used.has(r.id))return false;used.add(r.id);return true;}).map(r=>{
-        const type=byType(r.name)||{type:'other',icon:'mdi:home-outline',tone:'sand'};
-        return {...r,icon:typeof r.icon==='string'&&/^mdi:[a-z0-9-]+$/.test(r.icon)?r.icon:type.icon,tone:type.tone,type:r.type||type.type,area_id:r.area_id||r.id};
+        const name=this.prefs?.roomNames?.[r.id]||r.name;
+        const chosen=this.prefs?.roomTypes?.[r.id]||r.type;
+        const type=ROOM_TYPES.find(t=>t.type===chosen)||byType(name)||{type:'other',icon:'mdi:home-outline',tone:'sand'};
+        return {...r,name,icon:!this.prefs?.roomTypes?.[r.id]&&typeof r.icon==='string'&&/^mdi:[a-z0-9-]+$/.test(r.icon)?r.icon:type.icon,tone:type.tone,type:chosen==='other'?'other':type.type,area_id:r.area_id||r.id};
       });
     }
     validRoom(id){return id==='other'||this.roomDefinitions().some(r=>r.id===id);}
@@ -2049,27 +2055,41 @@
       const area=this.areaId(id),rooms=this.roomDefinitions();
       return rooms.find(r=>area&&r.area_id===area)?.id||'other';
     }
-    eligibleLight(id){return !!this.st(id)&&(domain(id)==='light'||(domain(id)==='switch'&&[...entityList(this.config?.extra_lights,['switch']),...entityList(this.prefs?.extraLights,['switch'])].includes(id)));}
-    lights(){return Object.keys(this.states).filter(id=>this.eligibleLight(id)).map(id=>({id,name:this.name(id),room:this.roomFor(id),state:this.st(id),kind:'light'}));}
-    coverIds(){
+    autoVisible(id){
+      const er=this.entityRecord(id);
+      return !er?.hidden_by&&!er?.disabled_by&&er?.entity_category!=='diagnostic'&&er?.entity_category!=='config';
+    }
+    selectedDevice(kind,id,auto=false){
+      const v=this.prefs?.deviceSelection?.[kind+':'+id];
+      return typeof v==='boolean'?v:this.prefs?.deviceMode==='manual'?false:!!auto;
+    }
+    lightCandidates(){
+      const extra=new Set([...entityList(this.config?.extra_lights,['switch']),...entityList(this.prefs?.extraLights,['switch'])]);
+      return Object.keys(this.states).filter(id=>['light','switch'].includes(domain(id))).map(id=>({id,auto:extra.has(id)||(domain(id)==='light'&&this.autoVisible(id))}));
+    }
+    eligibleLight(id){const row=this.lightCandidates().find(r=>r.id===id);return !!row&&this.selectedDevice('light',id,row.auto);}
+    lights(){return this.lightCandidates().filter(r=>this.selectedDevice('light',r.id,r.auto)).map(({id})=>({id,name:this.name(id),room:this.roomFor(id),state:this.st(id),kind:'light'}));}
+    coverCandidates(){
       const explicit=entityList(this.config?.covers,['cover']);
       return Object.keys(this.states).filter(id=>{
         if(domain(id)!=='cover')return false;
         const dc=attrs(this.st(id)).device_class,n=NORMAL(id+' '+this.name(id));
-        if(['garage','gate','door'].includes(dc)||/garage door|porta garage|cancello|gate/.test(n))return false;
-        return explicit.includes(id)||['shutter','blind','shade','curtain','awning'].includes(dc);
-      });
+        if(['garage','gate','door'].includes(dc)||/\b(garage door|porta garage|portone|basculante|cancello|gate)\b/.test(n))return false;
+        return true;
+      }).map(id=>({id,auto:explicit.includes(id)||(this.autoVisible(id)&&['shutter','blind','shade','curtain','awning'].includes(attrs(this.st(id)).device_class))}));
     }
-    valveIds(){
+    coverIds(){return this.coverCandidates().filter(r=>this.selectedDevice('cover',r.id,r.auto)).map(r=>r.id);}
+    valveCandidates(){
       const explicit=entityList(this.config?.valves,['number']);
       return Object.keys(this.states).filter(id=>{
         if(domain(id)!=='number')return false;
         const a=attrs(this.st(id)),text=NORMAL(id+' '+this.name(id));
-        const named=/\b(valve position|posizione della valvola|posizione valvola|apertura della valvola|apertura valvola)\b/.test(text);
-        return (explicit.includes(id)||(named&&/shelly|trv|termosifon|radiator|radiatore/.test(text)))&&N(a.min)===0&&N(a.max)===100;
-      });
+        return N(a.min)===0&&N(a.max)===100&&(explicit.includes(id)||/valve position|posizione della valvola|posizione valvola|apertura della valvola|apertura valvola/.test(text));
+      }).map(id=>({id,auto:explicit.includes(id)||(this.autoVisible(id)&&/shelly|trv|termosifon|radiator|radiatore/.test(NORMAL(id+' '+this.name(id))))}));
     }
-    thermostatIds(){return Object.keys(this.states).filter(id=>domain(id)==='climate');}
+    valveIds(){return this.valveCandidates().filter(r=>this.selectedDevice('valve',r.id,r.auto)).map(r=>r.id);}
+    thermostatCandidates(){return Object.keys(this.states).filter(id=>domain(id)==='climate').map(id=>({id,auto:this.autoVisible(id)}));}
+    thermostatIds(){return this.thermostatCandidates().filter(r=>this.selectedDevice('thermostat',r.id,r.auto)).map(r=>r.id);}
     powerOf(appliance){
       for(const id of appliance.power){const s=this.st(id),n=N(s?.state),u=String(attrs(s).unit_of_measurement||'').toLowerCase();
         if(n!==null&&n>=0&&['w','kw'].includes(u))return {id,value:u==='kw'?1000*n:n};
@@ -2081,7 +2101,7 @@
       if(n===null||n<0)return null;
       return u==='kwh'?n:u==='wh'?n/1000:u==='mwh'?n*1000:null;
     }
-    appliances(){
+    applianceCandidates(){
       const configured=Array.isArray(this.config?.appliances)?this.config.appliances:[];
       const used=new Set(),entries=[];
       const kindFor=(text,key)=>MEDIA_TYPES.find(t=>t.key===key)||byType(text,MEDIA_TYPES)||{key:'',icon:'mdi:power-plug-outline'};
@@ -2095,46 +2115,41 @@
         used.add(key);
         const first=primary[0]||sw,automaticRoom=this.validRoom(a.room)?a.room:this.roomFor(first,true),manual=this.prefs?.roomOverrides?.['appliance:'+key];
         const safeSwitch=sw&&this.st(sw)&&!this.eligibleLight(sw)&&!entries.some(e=>e.switch===sw)?sw:null;
-        entries.push({key,name:a.name,mediaKey:kind.key,icon:kind.icon,room:this.validRoom(manual)?manual:automaticRoom,automaticRoom,power:primary,switch:safeSwitch,today:this.kWh(entityList([a.today],['sensor'])[0]),month:this.kWh(entityList([a.month],['sensor'])[0])});
+        entries.push({key,auto:true,name:a.name,mediaKey:kind.key,icon:kind.icon,room:this.validRoom(manual)?manual:automaticRoom,automaticRoom,power:primary,switch:safeSwitch,today:this.kWh(entityList([a.today],['sensor'])[0]),month:this.kWh(entityList([a.month],['sensor'])[0])});
       }
-      if(this.config?.auto_appliances!==false){
-        const groups=new Map();
-        for(const [id,st] of Object.entries(this.states)){
-          if(domain(id)!=='sensor'||!['w','kw'].includes(String(attrs(st).unit_of_measurement||'').toLowerCase())||entries.some(e=>e.power.includes(id)))continue;
-          const kind=kindFor(id+' '+this.name(id)+' '+(this.deviceRecord(id)?.name||''));
-          if(!kind.key)continue;
-          const room=this.roomFor(id,true),group=kind.key+'|'+room;
-          if(entries.some(a=>a.mediaKey===kind.key&&a.automaticRoom===room))continue;
-          if(!groups.has(group))groups.set(group,[]);
-          groups.get(group).push({id,kind,room});
-        }
-        for(const matches of groups.values()){
-          // Several possible meters in one room: let the user choose explicitly.
-          if(matches.length!==1)continue;
-          const {id,kind,room}=matches[0],key=id;
-          if(used.has(key))continue;
-          const manual=this.prefs?.roomOverrides?.['appliance:'+key];
-          entries.push({key,name:this.name(id),mediaKey:kind.key,icon:kind.icon,room:this.validRoom(manual)?manual:room,automaticRoom:room,power:[id],switch:null,today:null,month:null});
-          used.add(key);
-        }
+      // Inventory includes all power meters, but only unique, clearly recognised
+      // appliance meters are proposed automatically. Other meters are read-only opt-in.
+      const candidates=[],groups=new Map();
+      for(const [id,st] of Object.entries(this.states)){
+        if(domain(id)!=='sensor'||!['w','kw'].includes(String(attrs(st).unit_of_measurement||'').toLowerCase())||entries.some(e=>e.power.includes(id)))continue;
+        const kind=kindFor(id+' '+this.name(id)+' '+(this.deviceRecord(id)?.name||''));
+        const room=this.roomFor(id,true),group=kind.key+'|'+room;
+        const row={id,kind,room,group};candidates.push(row);
+        if(!groups.has(group))groups.set(group,[]);groups.get(group).push(row);
+      }
+      for(const {id,kind,room,group} of candidates){
+        if(used.has(id))continue;
+        const auto=this.config?.auto_appliances!==false&&!!kind.key&&this.autoVisible(id)&&groups.get(group).filter(r=>this.autoVisible(r.id)).length===1&&!entries.some(a=>a.auto&&a.mediaKey===kind.key&&a.automaticRoom===room);
+        const manual=this.prefs?.roomOverrides?.['appliance:'+id];
+        entries.push({key:id,auto,name:this.name(id),mediaKey:kind.key,icon:kind.icon,room:this.validRoom(manual)?manual:room,automaticRoom:room,power:[id],switch:null,today:null,month:null});
       }
       return entries.map(a=>({...a,powerNow:this.powerOf(a)}));
     }
-    cameras(){
+    appliances(){return this.applianceCandidates().filter(a=>this.selectedDevice('appliance',a.key,a.auto));}
+    cameraCandidates(){
       const explicit=entityList(this.config?.cameras,['camera']);
-      const ids=explicit.length?explicit.filter(id=>this.st(id)):Object.keys(this.states).filter(id=>domain(id)==='camera'&&!/snapshot|ultima foto|last image|last photo|screenshot|thumbnail/.test(NORMAL(id+' '+this.name(id))));
-      const selected=[];
-      if(explicit.length)selected.push(...ids);
-      else{
-        const groups=new Map();
-        for(const id of ids){const device=this.entityRecord(id)?.device_id||id;if(!groups.has(device))groups.set(device,[]);groups.get(device).push(id);}
+      const ids=Object.keys(this.states).filter(id=>domain(id)==='camera'&&!/snapshot|ultima foto|last image|last photo|screenshot|thumbnail/.test(NORMAL(id+' '+this.name(id))));
+      const groups=new Map(),automatic=new Set(explicit.filter(id=>ids.includes(id)));
+      if(!explicit.length){
+        for(const id of ids.filter(id=>this.autoVisible(id))){const device=this.entityRecord(id)?.device_id||id;if(!groups.has(device))groups.set(device,[]);groups.get(device).push(id);}
         for(const list of groups.values()){
           const live=list.filter(id=>/\b(live|dal vivo|diretta)\b/.test(NORMAL(id+' '+this.name(id))));
-          if(live.length===1)selected.push(live[0]);else if(list.length===1)selected.push(list[0]);
+          if(live.length===1)automatic.add(live[0]);else if(list.length===1)automatic.add(list[0]);
         }
       }
-      return selected.map(id=>({id,name:this.name(id),room:this.roomFor(id)}));
+      return ids.map(id=>({id,auto:automatic.has(id),name:this.name(id),room:this.roomFor(id)}));
     }
+    cameras(){return this.cameraCandidates().filter(c=>this.selectedDevice('camera',c.id,c.auto));}
     total(rows,field){
       const values=rows.map(a=>field==='power'?a.powerNow.value:a[field]).filter(x=>x!=null);
       return {value:values.length?values.reduce((a,b)=>a+b,0):null,count:values.length};
@@ -2146,7 +2161,7 @@
         const s=this.st(id),a=attrs(s),n=N(s?.state);
         return n!==null&&['°C','°F'].includes(a.unit_of_measurement)?{value:n,unit:a.unit_of_measurement,id}:null;
       };
-      for(const id of [...(this.config.room_temperatures?.[room]?[this.config.room_temperatures[room]]:[]),...entityList([r.temperature],['sensor'])]){
+      for(const id of [...(this.prefs?.roomTemperatures?.[room]?[this.prefs.roomTemperatures[room]]:[]),...(this.config.room_temperatures?.[room]?[this.config.room_temperatures[room]]:[]),...entityList([r.temperature],['sensor'])]){
         const v=valid(id);if(v)return v;
       }
       // Solo un sensore ambientale inequivocabile, mai la temperatura interna della TRV.
@@ -2230,7 +2245,7 @@
       else if(page==='energy')content.innerHTML=this.ui(this.renderEnergy(summary));
       else if(page==='security'){content.innerHTML=this.ui(this.renderSecurity());this.cameraLoaded=true;this.cameraSignature=JSON.stringify(this.cameras().map(c=>c.id));this.mountCameras();}
       else if(page==='notifications')content.innerHTML=this.renderNotifications();
-      else if(page==='settings')content.innerHTML=this.ui(this.renderSettings());
+      else if(page==='settings'){content.innerHTML=this.ui(this.renderSettings());if(this.settingsTab==='devices')this.applyInventoryFilter();}
       this.q('.cn-footer').textContent='Casa Next · '+VERSION+' · Home Assistant';
     }
     renderNav(){
@@ -2274,14 +2289,14 @@
     visibleRooms(rooms){const hidden=Array.isArray(this.prefs.hiddenRooms)?this.prefs.hiddenRooms:[];return rooms.filter(r=>!hidden.includes(r.id));}
     groupedRooms(rooms){
       const visible=this.visibleRooms(rooms);
-      return visible.length?`<div class="cn-room-grid cn-public-grid">${visible.map(r=>this.roomCard(r)).join('')}</div>`:'<div class="cn-empty">Nessun ambiente rilevato. Crea aree in Home Assistant o configura rooms nello YAML.</div>';
+      return visible.length?`<div class="cn-room-grid cn-public-grid">${visible.map(r=>this.roomCard(r)).join('')}</div>`:'<div class="cn-empty">Nessun ambiente rilevato. Apri Impostazioni per aggiungere stanze.</div>';
     }
     renderHome(s,rooms){
       const w=this.weather(),hour=new Date().getHours(),greeting=hour<12?'Buongiorno':hour<18?'Buon pomeriggio':'Buonasera';
       const weatherInfo=[w.mode[0],w.humidity!==null?'Umidità '+this.fmt(w.humidity,0)+'%':null].filter(Boolean).join(' · ');
       const active=s.appliances.filter(a=>(a.powerNow.value||0)>5);
       const title=this.config.greeting_name||this._hass?.user?.name||'';
-      return `<section class="cn-hero"><div class="cn-hero-main"><div class="cn-greeting">${greeting}${title?', '+ESC(title):''}.</div><h1>La tua casa</h1><p>${s.lightsOn} luci accese · ${s.coversOpen} tapparelle aperte</p><div class="cn-hero-actions">${B('Esplora ambienti '+ICON('mdi:arrow-right'),'page','rooms','cn-primary')}${B(ICON('mdi:floor-plan')+' Planimetria','page','plan','cn-secondary')}</div></div><div class="cn-core-wrap">${this.energyCore(s)}</div><div class="cn-weather">${ICON(w.mode[1])}<div class="cn-weather-label">Esterno</div><div class="cn-weather-value">${w.temp===null?'—':ESC(this.fmt(w.temp,1)+' '+w.unit)}</div><p>${ESC(weatherInfo)}</p>${w.id?B('Dettagli meteo '+ICON('mdi:chevron-right'),'info',w.id,'cn-weather-btn'):''}</div></section>
+      return `<section class="cn-hero"><div class="cn-hero-main"><div class="cn-greeting">${greeting}${title?', '+ESC(title):''}.</div><h1>La tua casa</h1><p>${s.lightsOn} luci accese · ${s.coversOpen} tapparelle aperte</p><div class="cn-hero-actions">${B('Esplora ambienti '+ICON('mdi:arrow-right'),'page','rooms','cn-primary')}${B(ICON('mdi:floor-plan')+' Planimetria','page','plan','cn-secondary')}${B(ICON('mdi:tune-variant')+' '+this.tr('Configura casa','Set up home'),'page','settings','cn-secondary')}</div></div><div class="cn-core-wrap">${this.energyCore(s)}</div><div class="cn-weather">${ICON(w.mode[1])}<div class="cn-weather-label">Esterno</div><div class="cn-weather-value">${w.temp===null?'—':ESC(this.fmt(w.temp,1)+' '+w.unit)}</div><p>${ESC(weatherInfo)}</p>${w.id?B('Dettagli meteo '+ICON('mdi:chevron-right'),'info',w.id,'cn-weather-btn'):''}</div></section>
       <section class="cn-metrics">${this.metric('mdi:lightbulb-on-outline','Illuminazione',s.lightsOn+' / '+s.lights.length,'Luci accese','page','rooms',s.lights.length?s.lightsOn/s.lights.length:null,'gold')}${this.metric('mdi:window-shutter','Tapparelle',s.coversOpen+' / '+s.covers.length,'Aperte','page','rooms',s.covers.length?s.coversOpen/s.covers.length:null,'cyan')}${this.metric('mdi:radiator','Valvole',s.valvesOpen+' / '+s.valves.length,'Aperte','page','rooms',s.valves.length?s.valvesOpen/s.valves.length:null,'amber')}${this.metric('mdi:lightning-bolt','Energia oggi',s.today.value===null?'—':this.fmt(s.today.value,2)+' kWh','Consumo monitorato','page','energy',null,'violet')}</section>
       <div class="cn-heading"><div><h2>Ambienti</h2></div>${B('Tutti gli ambienti '+ICON('mdi:arrow-right'),'page','rooms','cn-text-btn')}</div>
       ${this.groupedRooms(rooms)}
@@ -2298,11 +2313,11 @@
       return raw.filter(r=>r&&known.has(r.id)&&[r.x,r.y,r.w,r.h].every(v=>Number.isFinite(Number(v)))&&Number(r.w)>0&&Number(r.h)>0&&Number(r.w)<=80&&Number(r.h)<=80&&Math.abs(Number(r.x))<100&&Math.abs(Number(r.y))<100).map(r=>({...r,type:r.type||rooms.find(x=>x.id===r.id)?.type,x:Number(r.x),y:Number(r.y),w:Number(r.w),h:Number(r.h)}));
     }
     renderPlan(rooms){
-      const selected=rooms.find(r=>r.id===this.planSelected);
       const visible=this.visibleRooms(rooms);
+      const selected=visible.find(r=>r.id===this.planSelected);
       const roomButtons=B('Tutta la casa','plan-room','','cn-control'+(!selected?' active':''))+visible.filter(r=>r.id!=='other').map(r=>B(ESC(r.name),'plan-room',r.id,'cn-control'+(selected?.id===r.id?' active':''))).join('');
-      const valves=(selected?selected.valves:rooms.flatMap(r=>r.valves));
-      const appliances=(selected?selected.appliances:rooms.flatMap(r=>r.appliances));
+      const valves=(selected?selected.valves:visible.flatMap(r=>r.valves));
+      const appliances=(selected?selected.appliances:visible.flatMap(r=>r.appliances));
       const controls=selected?this.group('Illuminazione',selected.lights.map(l=>this.lightTile(l)))+this.group('Tapparelle',selected.covers.map(id=>this.coverTile(id)))+this.group('Valvole',valves.map(id=>this.valveTile(id)))+this.group('Elettrodomestici',appliances.map(a=>this.applianceTile(a))):
         this.group('Valvole',valves.map(id=>this.valveTile(id)))+this.group('Elettrodomestici',appliances.map(a=>this.applianceTile(a)));
       return `<div class="cn-heading"><div><h2>Planimetria interattiva</h2><p>Modello schematico, non in scala. Personalizza la disposizione nello YAML.</p></div></div><div class="cn-plan-layout"><section class="cn-panel cn-plan-stage"><div class="cn-plan-toolbar">${B('3D','plan-mode','solid','cn-control'+(this.planView.mode==='solid'?' active':''))}${B('Ologramma','plan-mode','wire','cn-control'+(this.planView.mode==='wire'?' active':''))}${B('Dall’alto','plan-view','top','cn-control')}${B('Vista iniziale','plan-view','reset','cn-control')}<span class="cn-plan-spacer"></span>${B('−','plan-zoom','out','cn-control',false,'aria-label="Riduci zoom"')}${B('+','plan-zoom','in','cn-control',false,'aria-label="Aumenta zoom"')}</div><div class="cn-plan-board" data-mode="${this.planView.mode}"><canvas class="cn-plan-canvas" aria-label="Modello tridimensionale della casa" role="img"></canvas><div class="cn-plan-labels"></div></div><div class="cn-plan-legend"><span><i class="cn-plan-dot heat"></i> Luce o riscaldamento attivo</span><span><i class="cn-plan-dot power"></i> Elettrodomestico in uso</span><span>Trascina per ruotare · rotella o +/− per zoom</span></div></section><aside class="cn-panel cn-plan-side"><h2>Ambienti</h2><div class="cn-plan-rooms">${roomButtons}</div><h2>${selected?ESC(selected.name):'Vista d’insieme'}</h2>${selected?'<p>'+ESC(selected.temp.value===null?'Temperatura non disponibile':this.fmt(selected.temp.value,1)+' '+selected.temp.unit)+'</p>':'<p class="cn-muted">Seleziona una stanza sulla mappa.</p>'}${controls||'<p class="cn-empty">Nessun dispositivo associato.</p>'}</aside></div>`;
@@ -2448,48 +2463,107 @@
       ${this.notificationError?`<div class="cn-empty">${ESC(this.t(this.notificationError))}</div>`:''}
       ${this.notifications.length?this.notifications.map(n=>`<article class="cn-panel cn-notification"><div class="cn-notification-head">${ICON('mdi:bell-outline')}<strong>${ESC(n.title||this.t('Notifica'))}</strong>${B(ICON('mdi:close'),'dismiss',n.notification_id,'cn-icon-btn',false,'aria-label="'+ESC(this.t('Elimina notifica'))+'"')}</div><p>${ESC(n.message||'')}</p><small>${ESC(n.created_at?new Date(n.created_at).toLocaleString(this.locale):'')}</small></article>`).join(''):'<div class="cn-empty">'+ESC(this.t('Nessuna notifica presente.'))+'</div>'}`;
     }
-    assignmentGroups(){
-      const entry=(id,name)=>({id,name,automaticRoom:this.roomFor(id,true),available:OK(this.st(id))});
+    inventoryGroups(){
+      const entityRow=(kind,r)=>({...r,key:kind+':'+r.id,assignment:r.id,name:this.name(r.id),automaticRoom:this.roomFor(r.id,true),available:OK(this.st(r.id))});
       return [
-        ['Illuminazione',this.lights().map(l=>entry(l.id,this.name(l.id)))],
-        ['Tapparelle',this.coverIds().map(id=>entry(id,this.coverName(id)))],
-        ['Valvole termosifoni',this.valveIds().map(id=>entry(id,this.valveName(id)))],
-        ['Termostati',this.thermostatIds().map(id=>entry(id,this.name(id)))],
-        ['Telecamere',this.cameras().map(c=>entry(c.id,c.name))],
-        ['Elettrodomestici',this.appliances().map(a=>({id:'appliance:'+a.key,name:a.name,automaticRoom:a.automaticRoom,available:a.powerNow.value!==null||OK(this.st(a.switch)),detail:a.switch||a.powerNow.id}))]
+        ['light',this.tr('Illuminazione','Lighting'),this.lightCandidates().map(r=>entityRow('light',r))],
+        ['cover',this.tr('Tapparelle','Covers'),this.coverCandidates().map(r=>entityRow('cover',r))],
+        ['valve',this.tr('Valvole termosifoni','Radiator valves'),this.valveCandidates().map(r=>entityRow('valve',r))],
+        ['thermostat',this.tr('Termostati','Thermostats'),this.thermostatCandidates().map(r=>entityRow('thermostat',r))],
+        ['camera',this.tr('Telecamere','Cameras'),this.cameraCandidates().map(r=>entityRow('camera',r))],
+        ['appliance',this.tr('Elettrodomestici e misuratori','Appliances and meters'),this.applianceCandidates().map(a=>({id:a.key,key:'appliance:'+a.key,assignment:'appliance:'+a.key,name:a.name,auto:a.auto,automaticRoom:a.automaticRoom,available:a.powerNow.value!==null,detail:a.powerNow.id||a.key}))]
       ];
     }
-    renderAssignments(){
-      const options=[...this.roomDefinitions().map(r=>[r.id,r.name]),['other','Da associare']];
-      const groups=this.assignmentGroups().filter(([,rows])=>rows.length).map(([name,rows])=>`<div class="cn-assignment-group"><h3>${ESC(name)}</h3>${rows.map(row=>{
-        const selected=this.prefs.roomOverrides?.[row.id]||'';
-        return `<label class="cn-assignment-row"><span><strong>${ESC(row.name)}</strong><small>${ESC(row.detail||row.id)}${row.available?'':' · Non disponibile'}</small></span><select data-room-assignment="${ESC(row.id)}" aria-label="Ambiente di ${ESC(row.name)}"><option value="" ${!selected?'selected':''}>Automatico · ${ESC(this.roomName(row.automaticRoom))}</option>${options.map(([id,label])=>`<option value="${ESC(id)}" ${selected===id?'selected':''}>${ESC(label)}</option>`).join('')}</select></label>`;
-      }).join('')}</div>`).join('');
-      return `<section class="cn-panel"><h2>Associazione dispositivi</h2><p>Se un dispositivo compare nella stanza sbagliata, scegli l'ambiente corretto. Le modifiche riguardano solo questa plancia e questo browser.</p>${groups||'<p class="cn-muted">Nessun dispositivo rilevato.</p>'}<div class="cn-settings-actions">${B('Salva impostazioni','save-settings','','cn-primary')}</div></section>`;
+    inventoryRows(){return this.inventoryGroups().flatMap(([, , rows])=>rows);}
+    inventoryChecked(row){const [kind]=row.key.split(':');return this.selectedDevice(kind,row.id,row.auto);}
+    saveSetup(redraw=false){
+      const saved=this.savePrefs();
+      if(redraw)this.render(true);
+      this.toast(saved?this.tr('Impostazioni salvate','Settings saved'):this.tr('Impostazioni non salvate nel browser','Settings could not be saved in browser'),!saved);
     }
-    renderApplianceSetup(){
-      return this.locale==='it-IT'?'<section class="cn-panel"><h2>Misuratori degli elettrodomestici</h2><p>Il rilevamento automatico è di sola lettura. Per consumi giornalieri, mensili e comandi di presa, configura appliances nello YAML della scheda e specifica le entità.</p></section>':'<section class="cn-panel"><h2>Appliance meters</h2><p>Automatic detection is read-only. For daily and monthly consumption and plug controls, configure appliances in the card YAML and specify the entities.</p></section>';
+    roomTypeOptions(value=''){
+      const items=[['',this.tr('Automatico','Automatic')],['living',this.tr('Soggiorno','Living room')],['kitchen',this.tr('Cucina','Kitchen')],['bedroom',this.tr('Camera','Bedroom')],['bathroom',this.tr('Bagno / lavanderia','Bathroom / laundry')],['hall',this.tr('Ingresso / corridoio','Hallway')],['outdoor',this.tr('Esterno','Outdoor')],['garage','Garage'],['other',this.tr('Altro','Other')]];
+      return items.map(([id,n])=>`<option value="${id}" ${value===id?'selected':''}>${ESC(n)}</option>`).join('');
     }
-    renderLightSetup(){
-      const configured=new Set(entityList(this.config.extra_lights,['switch'])),local=new Set(entityList(this.prefs.extraLights,['switch']));
-      const applianceSwitches=new Set(this.appliances().map(a=>a.switch).filter(Boolean));
-      const switches=Object.keys(this.states).filter(id=>domain(id)==='switch'&&!applianceSwitches.has(id));
-      return `<section class="cn-panel"><h2>Interruttori illuminazione</h2><p>Seleziona solo gli interruttori che controllano realmente una luce. Le entità light vengono rilevate automaticamente.</p><div class="cn-switch-list">${switches.map(id=>`<label class="cn-assignment-row"><span><strong>${ESC(this.name(id))}</strong><small>${ESC(id)}</small></span><input type="checkbox" data-extra-light="${ESC(id)}" ${configured.has(id)||local.has(id)?'checked':''} ${configured.has(id)?'disabled':''}></label>`).join('')||'<p>Nessun interruttore trovato.</p>'}</div><div class="cn-settings-actions">${B('Salva impostazioni','save-settings','','cn-primary')}</div></section>`;
+    renderRoomSetup(){
+      const rooms=this.roomDefinitions(),hidden=new Set(this.prefs.hiddenRooms||[]);
+      const temperatures=Object.keys(this.states).filter(id=>domain(id)==='sensor'&&['°C','°F'].includes(attrs(this.st(id)).unit_of_measurement)).sort((a,b)=>this.name(a).localeCompare(this.name(b)));
+      return `<section class="cn-panel"><h2>${this.tr('Scegli i tuoi ambienti','Choose your rooms')}</h2><p>${this.tr('Seleziona le stanze da mostrare, rinominale oppure aggiungine di nuove. Le aree di Home Assistant non vengono modificate.','Choose which rooms appear, rename them or add your own. Home Assistant areas are not modified.')}</p>
+      <div class="cn-setup-toolbar">${B(this.tr('Mostra tutte','Show all'),'room-visibility','all','cn-control')}${B(this.tr('Nascondi tutte','Hide all'),'room-visibility','none','cn-control')}</div>
+      <div class="cn-room-setup-grid">${rooms.map(r=>{
+        const local=(this.prefs.customRooms||[]).some(x=>x.id===r.id),temp=this.prefs.roomTemperatures?.[r.id]||'';
+        return `<div class="cn-setup-room"><div class="cn-setup-room-head">${ICON(r.icon)}<label class="cn-check"><input type="checkbox" data-room-visible="${ESC(r.id)}" ${hidden.has(r.id)?'':'checked'}>${this.tr('Visibile','Visible')}</label>${local?B(ICON('mdi:delete-outline'),'delete-room',r.id,'cn-icon-btn',false,'aria-label="'+ESC(this.tr('Elimina ambiente','Delete room'))+'"'):''}</div>
+          <label class="cn-field">${this.tr('Nome ambiente','Room name')}<input data-room-name="${ESC(r.id)}" maxlength="80" value="${ESC(r.name)}"></label>
+          <label class="cn-field">${this.tr('Tipo di ambiente','Room type')}<select data-room-type="${ESC(r.id)}">${this.roomTypeOptions(this.prefs.roomTypes?.[r.id]||(this.prefs.customRooms||[]).find(x=>x.id===r.id)?.type||'')}</select></label>
+          <label class="cn-field">${this.tr('Temperatura ambiente','Room temperature')}<select data-room-temperature="${ESC(r.id)}"><option value="">${this.tr('Automatica / YAML','Automatic / YAML')}</option>${temperatures.map(id=>`<option value="${ESC(id)}" ${temp===id?'selected':''}>${ESC(this.name(id))} · ${ESC(id)}</option>`).join('')}</select></label>
+          <details><summary>${this.tr('Foto ambiente','Room photo')}</summary><label class="cn-field">/local/…<input data-room-photo="${ESC(r.id)}" value="${ESC(this.prefs.images?.[r.id]||this.config.room_images?.[r.id]||'')}" placeholder="/local/casa-next/${ESC(r.id)}.jpg"></label></details>
+        </div>`;
+      }).join('')}</div>
+      <div class="cn-setup-create"><label class="cn-field">${this.tr('Nuovo ambiente','New room')}<input data-new-room maxlength="80" placeholder="${this.tr('Es. Studio','e.g. Office')}"></label><label class="cn-field">${this.tr('Tipo','Type')}<select data-new-type>${this.roomTypeOptions('')}</select></label>${B('+ '+this.tr('Aggiungi ambiente','Add room'),'add-room','','cn-primary')}</div>
+      <label class="cn-setup-option"><input type="checkbox" data-room-visible="other" ${hidden.has('other')?'':'checked'}>${this.tr('Mostra i dispositivi non assegnati','Show unassigned devices')}</label>
+      <p class="cn-muted">${this.tr('Nascondere una stanza non disattiva i suoi dispositivi. Per escluderli anche dai riepiloghi, usa la scheda Dispositivi.','Hiding a room does not disable its devices. Exclude devices from summaries on the Devices tab.')}</p>
+      <div class="cn-settings-actions">${B(this.tr('Continua: scegli dispositivi','Continue: choose devices'),'setup-tab','devices','cn-primary')}</div></section>`;
+    }
+    renderDeviceSetup(){
+      const groups=this.inventoryGroups(),total=groups.flatMap(([, , rows])=>rows),manual=this.prefs.deviceMode==='manual';
+      const opts=[...this.roomDefinitions().map(r=>[r.id,r.name]),['other',this.tr('Da associare','Unassigned')]];
+      return `<section class="cn-panel"><h2>${this.tr('Scegli i dispositivi','Choose your devices')}</h2><p>${this.tr('Seleziona solo le entità che vuoi usare. Puoi correggere le stanze, escludere doppioni e aggiungere sensori non riconosciuti.','Select only the entities you want to use. Fix room assignments, exclude duplicates and add unrecognised power meters.')}</p>
+        <div class="cn-setup-mode"><div><strong>${this.tr('Rilevamento','Discovery')}</strong><small>${manual?this.tr('Solo le entità selezionate. I nuovi dispositivi non vengono aggiunti da soli.','Selected entities only. New devices are not added automatically.'):this.tr('Suggerimenti automatici con le tue correzioni.','Automatic suggestions with your corrections.')}</small></div>
+        <div class="cn-settings-actions">${B(this.tr('Automatico','Automatic'),'device-mode','auto','cn-control'+(!manual?' active':''))}${B(this.tr('Manuale','Manual'),'device-mode','manual','cn-control'+(manual?' active':''))}</div></div>
+        <div class="cn-setup-toolbar">${B(this.tr('Azzera selezione','Clear selection'),'clear-devices','','cn-secondary')}${B(this.tr('Ripristina suggerimenti','Restore suggestions'),'restore-devices','','cn-secondary')}${B(this.tr('Aggiorna elenco','Refresh list'),'refresh-inventory','','cn-control')}</div>
+        <div class="cn-setup-filter"><label class="cn-field">${this.tr('Cerca nome o entità','Search name or entity')}<input data-inventory-search value="${ESC(this.inventoryQuery)}" placeholder="${this.tr('Es. lavatrice','e.g. washer')}"></label><label class="cn-field">${this.tr('Categoria','Category')}<select data-inventory-category><option value="all">${this.tr('Tutte','All')}</option>${groups.map(([id,label])=>`<option value="${id}" ${this.inventoryCategory===id?'selected':''}>${ESC(label)}</option>`).join('')}</select></label></div>
+        <p data-inventory-count class="cn-muted">${total.filter(r=>this.inventoryChecked(r)).length} / ${total.length} ${this.tr('selezionati','selected')}</p>
+        <p class="cn-muted">${this.tr('Seleziona switch e cover solo se comandano davvero luci e tapparelle. I misuratori aggiunti manualmente sono di sola lettura; evita di selezionare due sensori dello stesso consumo.','Select switches and covers only if they actually control lights and blinds. Manually added power meters are read-only; avoid selecting two meters for the same load.')}</p>
+        <div class="cn-inventory">${groups.map(([kind,label,rows])=>`<section data-inventory-group="${kind}" class="cn-assignment-group"><h3>${ESC(label)}</h3>${rows.sort((a,b)=>a.name.localeCompare(b.name)).map(r=>{
+          const selected=this.inventoryChecked(r),room=this.prefs.roomOverrides?.[r.assignment]||'';
+          const tag=r.auto?this.tr('Suggerito','Suggested'):this.tr('Su scelta','Opt-in');
+          return `<div data-inventory-row data-category="${kind}" data-search="${ESC(NORMAL(r.name+' '+r.id+' '+(r.detail||'')+' '+this.roomName(r.automaticRoom)))}" class="cn-inventory-row ${selected?'is-selected':''}"><label class="cn-device-select"><input type="checkbox" data-device-select="${ESC(r.key)}" ${selected?'checked':''}><span><strong>${ESC(r.name)}</strong><small>${ESC(r.detail||r.id)}</small><small>${ESC(tag)}${r.available?'':' · '+this.tr('Non disponibile','Unavailable')}${domain(r.id)==='switch'?' · switch':''}</small></span></label>
+          <label class="cn-field cn-inventory-room">${this.tr('Ambiente','Room')}<select data-room-assignment="${ESC(r.assignment)}"><option value="" ${!room?'selected':''}>${this.tr('Auto','Auto')} · ${ESC(this.roomName(r.automaticRoom))}</option>${opts.map(([id,n])=>`<option value="${ESC(id)}" ${room===id?'selected':''}>${ESC(n)}</option>`).join('')}</select></label></div>`;
+        }).join('')||'<p class="cn-muted">'+this.tr('Nessuna entità','No entities')+'</p>'}</section>`).join('')}</div>
+        <p class="cn-muted" data-inventory-empty hidden>${this.tr('Nessun risultato.','No results.')}</p>
+        <div class="cn-settings-actions">${B(this.tr('Vai alla Home','Go to Home'),'page','home','cn-primary')}</div></section>`;
+    }
+    applyInventoryFilter(){
+      const query=NORMAL(this.inventoryQuery),category=this.inventoryCategory;
+      let shown=0;for(const row of this.shadowRoot.querySelectorAll('[data-inventory-row]')){
+        row.hidden=!(category==='all'||category===row.dataset.category)||!String(row.dataset.search||'').includes(query);if(!row.hidden)shown++;
+      }
+      for(const group of this.shadowRoot.querySelectorAll('[data-inventory-group]'))group.hidden=!Array.from(group.querySelectorAll('[data-inventory-row]')).some(r=>!r.hidden);
+      const empty=this.q('[data-inventory-empty]');if(empty)empty.hidden=shown!==0;
     }
     renderSettings(){
-      const images=this.prefs.images||{};
-      return `<div class="cn-heading"><div><p>Personalizzazione salvata su questo browser.</p></div></div><section class="cn-panel">
-        <h2>Aspetto</h2><div class="cn-setting-row"><span>Modalità</span>${B('Chiara','choose-theme','light','cn-control'+(this.prefs.theme==='light'?' active':''))}${B('Scura','choose-theme','dark','cn-control'+(this.prefs.theme==='dark'?' active':''))}</div>
-      </section>${this.renderLightSetup()}${this.renderApplianceSetup()}${this.renderAssignments()}<section class="cn-panel"><h2>Ambienti e immagini</h2><p>Carica le tue foto nella cartella www di Home Assistant e indica il percorso /local/… . Le stanze senza foto usano le icone.</p>
-      ${this.roomDefinitions().map(r=>`<div class="cn-room-setting"><div>${ICON(r.icon)}<strong>${ESC(r.name)}</strong><label class="cn-check"><input type="checkbox" data-room-visible="${ESC(r.id)}" ${!(this.prefs.hiddenRooms||[]).includes(r.id)?'checked':''}> Visibile</label></div><label class="cn-field">Foto<input data-room-photo="${ESC(r.id)}" placeholder="/local/casa-next/${r.id}.jpg" value="${ESC(images[r.id]||this.config.room_images?.[r.id]||'')}"></label></div>`).join('')}
-      <div class="cn-settings-actions">${B('Salva impostazioni','save-settings','','cn-primary')}${B('Ripristina','reset-settings','','cn-secondary')}</div></section>`;
+      const tab=this.settingsTab;
+      return `<div class="cn-heading"><div><h2>${this.tr('Configura casa','Set up home')}</h2><p>${this.tr('Le modifiche si salvano automaticamente in questo browser.','Changes are saved automatically in this browser.')}</p></div></div>
+      <div class="cn-setup-tabs">${[['rooms',this.tr('Ambienti','Rooms'),'mdi:floor-plan'],['devices',this.tr('Dispositivi','Devices'),'mdi:devices'],['appearance',this.tr('Aspetto','Appearance'),'mdi:palette-outline']].map(([id,label,icon])=>B(ICON(icon)+' '+ESC(label),'setup-tab',id,'cn-control'+(id===tab?' active':''))).join('')}</div>
+      ${tab==='devices'?this.renderDeviceSetup():tab==='appearance'?`<section class="cn-panel"><h2>${this.tr('Aspetto','Appearance')}</h2><div class="cn-setting-row"><span>${this.tr('Modalità','Theme')}</span>${B('Chiara','choose-theme','light','cn-control'+(this.prefs.theme==='light'?' active':''))}${B('Scura','choose-theme','dark','cn-control'+(this.prefs.theme==='dark'?' active':''))}</div>${B('Ripristina','reset-settings','','cn-secondary')}</section>`:this.renderRoomSetup()}`;
     }
     input(e){
-      const el=e.target;
-      if(!el?.dataset)return;
-      if(el.dataset.slider){
-        const id=el.dataset.slider,value=N(el.value);if(value===null)return;
-        this.drafts.set(id,value);const out=[...this.shadowRoot.querySelectorAll('[data-output]')].find(x=>x.dataset.output===id);if(out)out.textContent=this.fmt(value,1)+'%';
+      const el=e.target;if(!el?.dataset)return;
+      const d=el.dataset;
+      if(d.slider){const id=d.slider,value=N(el.value);if(value===null)return;this.drafts.set(id,value);const out=[...this.shadowRoot.querySelectorAll('[data-output]')].find(x=>x.dataset.output===id);if(out)out.textContent=this.fmt(value,1)+'%';return;}
+      if(d.inventorySearch!==undefined){this.inventoryQuery=el.value;this.applyInventoryFilter();return;}
+      if(e.type!=='change')return;
+      if(d.inventoryCategory!==undefined){this.inventoryCategory=el.value;this.applyInventoryFilter();return;}
+      if(d.deviceSelect){
+        const row=this.inventoryRows().find(r=>r.key===d.deviceSelect);if(!row)return;
+        this.prefs.deviceSelection={...this.prefs.deviceSelection,[row.key]:!!el.checked};this.saveSetup(true);return;
+      }
+      if(d.roomAssignment){
+        if(!this.inventoryRows().some(r=>r.assignment===d.roomAssignment))return;
+        if(el.value&&!this.validRoom(el.value))return;
+        const next={...(this.prefs.roomOverrides||{})};if(el.value)next[d.roomAssignment]=el.value;else delete next[d.roomAssignment];this.prefs.roomOverrides=next;this.saveSetup();return;
+      }
+      if(d.roomVisible){
+        if(!this.validRoom(d.roomVisible))return;const hidden=new Set(this.prefs.hiddenRooms||[]);if(el.checked)hidden.delete(d.roomVisible);else hidden.add(d.roomVisible);this.prefs.hiddenRooms=[...hidden];this.saveSetup();return;
+      }
+      if(d.roomName||d.roomType||d.roomTemperature||d.roomPhoto){
+        const id=d.roomName||d.roomType||d.roomTemperature||d.roomPhoto;if(!this.validRoom(id)||id==='other')return;
+        let key,value=el.value.trim();
+        if(d.roomName){if(!value)return;key='roomNames';value=value.slice(0,80);}
+        else if(d.roomType){key='roomTypes';if(value&&!['other',...ROOM_TYPES.map(r=>r.type)].includes(value))return;if((this.prefs.customRooms||[]).some(r=>r.id===id))this.prefs.customRooms=this.prefs.customRooms.map(r=>r.id===id?{...r,type:value}:r);}
+        else if(d.roomTemperature){key='roomTemperatures';if(value&&(domain(value)!=='sensor'||!['°C','°F'].includes(attrs(this.st(value)).unit_of_measurement)))return;}
+        else {key='images';if(value&&!localPath(value)){this.toast(this.tr('Usa un percorso /local/ valido','Use a valid /local/ path'),true);return;}}
+        const next={...(this.prefs[key]||{})};if(value)next[id]=value;else delete next[id];this.prefs[key]=next;this.saveSetup();return;
       }
     }
     toast(message,error=false){
@@ -2527,27 +2601,49 @@
           this.q('.cn-shell').dataset.theme=this.prefs.theme;
           for(const b of this.shadowRoot.querySelectorAll('[data-action="choose-theme"]')) b.classList.toggle('active',b.dataset.id===this.prefs.theme);
           this.renderHeader(this.summary());
-          return;
+          this.savePrefs();return;
         }
         this.savePrefs();if(this.page==='security'){this.q('.cn-shell').dataset.theme=this.prefs.theme;this.renderHeader(this.summary());}else this.render(true);return;
       }
-      if(act==='save-settings'){
-        const images={},hidden=[],roomOverrides={...(this.prefs.roomOverrides||{})};
-        const assignable=new Set(this.assignmentGroups().flatMap(([,rows])=>rows.map(r=>r.id)));
-        for(const el of this.shadowRoot.querySelectorAll('[data-room-assignment]')){
-          const key=el.dataset.roomAssignment;
-          if(!assignable.has(key))continue;
-          if(this.validRoom(el.value))roomOverrides[key]=el.value;
-          else if(el.value==='')delete roomOverrides[key];
+      if(act==='setup-tab'){if(['rooms','devices','appearance'].includes(id)){this.settingsTab=id;this.render(true);}return;}
+      if(act==='refresh-inventory'){this.render(true);return;}
+      if(act==='device-mode'){
+        if(!['manual','auto'].includes(id)||id===this.prefs.deviceMode)return;
+        if(id==='manual'){
+          // Freeze currently visible devices, not all discovered candidates.
+          this.prefs.deviceSelection=Object.fromEntries(this.inventoryRows().map(r=>[r.key,this.inventoryChecked(r)]));
         }
-        for(const el of this.shadowRoot.querySelectorAll('[data-room-photo]')){
-          if(el.value.trim()&&!localPath(el.value.trim()))return this.toast('Usa un percorso /local/ valido per la foto.',true);
-          if(el.value.trim())images[el.dataset.roomPhoto]=el.value.trim();
-        }
-        for(const el of this.shadowRoot.querySelectorAll('[data-room-visible]'))if(!el.checked)hidden.push(el.dataset.roomVisible);
-        const lightRows=[...this.shadowRoot.querySelectorAll('[data-extra-light]')];
-        const extraLights=lightRows.length?entityList(lightRows.filter(el=>el.checked&&!el.disabled).map(el=>el.dataset.extraLight),['switch']):this.prefs.extraLights||[];
-        this.prefs={...this.prefs,images,hiddenRooms:hidden,roomOverrides,extraLights};const saved=this.savePrefs();this.toast(saved?'Impostazioni salvate.':'Impostazioni attive solo fino al ricaricamento.',!saved);this.render(true);return;
+        this.prefs.deviceMode=id;this.saveSetup(true);return;
+      }
+      if(act==='clear-devices'){
+        if(!window.confirm(this.tr('Deselezionare tutti i dispositivi? Potrai sceglierli uno per uno.','Deselect every device? You can choose them individually.')))return;
+        this.prefs.deviceMode='manual';this.prefs.deviceSelection={};this.saveSetup(true);return;
+      }
+      if(act==='restore-devices'){
+        if(!window.confirm(this.tr('Ripristinare la selezione automatica?','Restore automatic selection?')))return;
+        this.prefs.deviceMode='auto';this.prefs.deviceSelection={};this.saveSetup(true);return;
+      }
+      if(act==='room-visibility'){
+        const hidden=new Set(this.prefs.hiddenRooms||[]);
+        for(const room of this.roomDefinitions())if(id==='none')hidden.add(room.id);else hidden.delete(room.id);
+        this.prefs.hiddenRooms=[...hidden];this.saveSetup(true);return;
+      }
+      if(act==='add-room'){
+        const name=this.q('[data-new-room]')?.value?.trim().slice(0,80);
+        if(!name)return this.toast(this.tr('Inserisci il nome della stanza','Enter a room name'),true);
+        if(this.roomDefinitions().some(r=>NORMAL(r.name)===NORMAL(name)))return this.toast(this.tr('Questo ambiente esiste già','This room already exists'),true);
+        const roomId='local_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,7);
+        const type=this.q('[data-new-type]')?.value||'';
+        this.prefs.customRooms=[...(this.prefs.customRooms||[]),{id:roomId,name,type}];
+        this.saveSetup(true);return;
+      }
+      if(act==='delete-room'){
+        if(!(this.prefs.customRooms||[]).some(r=>r.id===id))return;
+        if(!window.confirm(this.tr('Eliminare questa stanza locale? I dispositivi torneranno alla loro area automatica.','Delete this local room? Devices return to their automatic area.')))return;
+        this.prefs.customRooms=this.prefs.customRooms.filter(r=>r.id!==id);
+        for(const key of ['roomNames','roomTypes','roomTemperatures','images']){const next={...(this.prefs[key]||{})};delete next[id];this.prefs[key]=next;}
+        this.prefs.roomOverrides=Object.fromEntries(Object.entries(this.prefs.roomOverrides||{}).filter(([,v])=>v!==id));
+        this.prefs.hiddenRooms=(this.prefs.hiddenRooms||[]).filter(r=>r!==id);this.saveSetup(true);return;
       }
       if(act==='reset-settings'){
         if(!window.confirm(this.t('Ripristinare le preferenze locali di Casa Next?')))return;
@@ -2894,6 +2990,32 @@
     @media(max-width:1100px){.cn-plan-layout{grid-template-columns:1fr}.cn-plan-stage{position:relative;top:0}.cn-plan-side{max-height:none}.cn-plan-side .cn-device-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
     @media(max-width:960px){.cn-nav{grid-template-columns:repeat(7,minmax(0,1fr))}.cn-nav-item{font-size:9px}}
     @media(max-width:530px){.cn-nav{grid-template-columns:repeat(7,minmax(58px,1fr));overflow-x:auto}.cn-plan-board{height:410px}.cn-plan-side .cn-device-grid{grid-template-columns:1fr}.cn-plan-label strong{font-size:9px}.cn-plan-label small{font-size:8px}.cn-plan-label{padding:4px 5px}.cn-plan-legend{font-size:9px}.cn-plan-toolbar .cn-control{font-size:10px;padding:6px 8px}}
+    .cn-setup-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px}
+    .cn-setup-tabs .cn-control{flex:1;justify-content:center;padding:11px 15px}
+    .cn-setup-tabs .cn-control.active{border-color:var(--accent);color:var(--accent)}
+    .cn-setup-toolbar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:12px 0}
+    .cn-room-setup-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px;margin:12px 0}
+    .cn-setup-room{background:var(--surface-2);border:1px solid var(--border);border-radius:13px;padding:13px;min-width:0}
+    .cn-setup-room-head{display:flex;align-items:center;gap:10px;color:var(--accent)}
+    .cn-setup-room-head>ha-icon{--mdc-icon-size:26px}
+    .cn-setup-room .cn-field{margin:8px 0}
+    .cn-setup-room details{font-size:12px;color:var(--muted);margin:9px 0;cursor:pointer}
+    .cn-field select{width:100%;min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:9px;color:var(--ink);padding:10px;font-size:12px}
+    .cn-setup-create,.cn-setup-filter{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) auto;gap:10px;align-items:end}
+    .cn-setup-create .cn-primary{margin-bottom:14px}
+    .cn-setup-filter{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
+    .cn-setup-mode{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;background:var(--surface-2);border:1px solid var(--border);border-radius:13px;padding:13px;margin:14px 0}
+    .cn-setup-mode small{display:block;color:var(--muted);font-size:12px;margin:4px 0}
+    .cn-setup-option{display:flex;align-items:center;gap:8px;padding:12px 0;font-size:13px}
+    .cn-inventory-row{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:center;gap:12px;padding:10px;border:1px solid var(--border);border-radius:10px;margin:6px 0;background:var(--surface)}
+    .cn-inventory-row.is-selected{border-color:var(--accent);background:var(--surface-2)}
+    .cn-device-select{display:flex;align-items:flex-start;gap:10px;min-width:0;cursor:pointer}
+    .cn-device-select input,.cn-setup-option input,.cn-setup-room input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px;flex:none}
+    .cn-device-select strong,.cn-device-select small{display:block;overflow-wrap:anywhere;line-height:1.4}
+    .cn-device-select strong{font-size:13px}.cn-device-select small{font-size:10px;color:var(--muted)}
+    .cn-inventory-room{margin:0}.cn-inventory-room select{font-size:12px}
+    @media(max-width:650px){.cn-inventory-row,.cn-setup-create,.cn-setup-filter{grid-template-columns:1fr;gap:5px}.cn-setup-create .cn-primary{margin:0 0 8px}.cn-setup-tabs .cn-control{padding:9px 5px;font-size:11px}}
+
     @media(prefers-reduced-motion:reduce){*{transition:none!important}}
   `;
   if(!customElements.get('casa-next-community'))customElements.define('casa-next-community',CasaNext);

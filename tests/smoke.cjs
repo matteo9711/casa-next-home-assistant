@@ -71,11 +71,41 @@ function click(action,id=''){return card.handleClick({target:{closest:()=>({data
  await click('toggle-light','light.reading_lamp');assert.deepEqual(calls.at(-1),['light','turn_off',{entity_id:'light.reading_lamp'}]);
  await click('page','plan');assert.match(card.q('.cn-content').innerHTML,/Interactive floor plan/);assert.equal(card.planRects().length,5);
  const before=calls.length;await click('plan-room','utility');assert.match(card.q('.cn-content').innerHTML,/Washing machine/);await click('plan-view','top');await click('plan-zoom','in');assert.equal(calls.length,before);
- await click('page','settings');assert.match(card.q('.cn-content').innerHTML,/Lighting switches/);
- card.shadowRoot.querySelectorAll=sel=>sel==='[data-extra-light]'?[{dataset:{extraLight:'switch.decor_lamp'},checked:true,disabled:false}]:[];
- await click('save-settings');assert.equal(card.summary().lights.length,2);
- card.shadowRoot.querySelectorAll=()=>[];
+ await click('page','settings');assert.match(card.q('.cn-content').innerHTML,/Choose your rooms/);
+ const change=(dataset,value,checked)=>card.input({type:'change',target:{dataset,value,checked}});
+ const noCommands=calls.length;
+ // Room visibility, local name, independent temperature source and creation
+ change({roomVisible:'living'},'',false);assert.ok(!card.visibleRooms(card.roomData()).some(r=>r.id==='living'));
+ change({roomVisible:'living'},'',true);change({roomName:'living'},'Library');
+ assert.equal(card.roomName('living'),'Library');assert.equal(areas.living.name,'Living room');
+ change({roomTemperature:'office'},'sensor.room_temperature');assert.equal(card.roomTemp('office').value,21.4);
+ card.shadowRoot.nodes['[data-new-room]']={value:'Studio'};card.shadowRoot.nodes['[data-new-type]']={value:'living'};
+ await click('add-room');const newRoom=card.roomDefinitions().find(r=>r.name==='Studio');assert.ok(newRoom);assert.ok(newRoom.id.startsWith('local_'));
+ await click('setup-tab','devices');assert.match(card.q('.cn-content').innerHTML,/Choose your devices/);
+ assert.match(card.q('.cn-content').innerHTML,/switch.decor_lamp/);
+ assert.ok(card.inventoryRows().some(r=>r.id==='sensor.washer_second_power'&&!r.auto));
+ assert.ok(!card.inventoryRows().some(r=>r.id==='cover.garage_gate'||r.id==='number.unrelated_level'||r.id==='camera.front_snapshot'));
+ // Include switches only on explicit selection; local area overrides.
+ change({deviceSelect:'light:switch.decor_lamp'},'',true);assert.equal(card.summary().lights.length,2);
+ change({roomAssignment:'switch.decor_lamp'},newRoom.id);assert.equal(card.roomFor('switch.decor_lamp'),newRoom.id);
+ assert.equal(calls.length,noCommands);
+ await click('device-mode','manual');assert.equal(card.prefs.deviceMode,'manual');assert.equal(card.summary().lights.length,2);
+ add('light.new_unselected','on',{friendly_name:'New light'},'office');assert.ok(!card.lights().some(l=>l.id==='light.new_unselected'));
+ change({deviceSelect:'light:light.reading_lamp'},'',false);assert.equal(card.summary().lights.length,1);
+ await click('toggle-light','light.reading_lamp');assert.equal(calls.length,noCommands);
+ // Persist explicit selections and local rooms after reloading the same profile.
+ const copy=build({language:'en',appliances:[{id:'washer',name:'Washing machine',kind:'lavatrice',power:'sensor.washer_power',today:'sensor.washer_daily',month:'sensor.washer_monthly'}],energy_price:.2});
+ assert.equal(copy.prefs.deviceMode,'manual');assert.equal(copy.roomFor('switch.decor_lamp'),newRoom.id);assert.equal(copy.summary().lights.length,1);
+ copy.disconnectedCallback();
+ await click('clear-devices');assert.equal(card.summary().lights.length,0);assert.equal(card.cameras().length,0);assert.equal(card.summary().appliances.length,0);
+ change({deviceSelect:'appliance:sensor.washer_second_power'},'',true);assert.equal(card.summary().appliances.length,1);assert.equal(card.summary().power.value,241);assert.equal(card.appliances()[0].switch,null);
+ change({deviceSelect:'camera:camera.front'},'',true);assert.equal(card.cameras()[0].id,'camera.front');
+ await click('restore-devices');assert.equal(card.prefs.deviceMode,'auto');assert.equal(card.summary().appliances.length,3);assert.equal(card.cameras()[0].id,'camera.front_live');assert.equal(card.summary().lights.length,2);
+ change({deviceSelect:'light:switch.decor_lamp'},'',true);assert.equal(card.summary().lights.length,3);
  await click('toggle-light','switch.decor_lamp');assert.equal(calls.at(-1)[2].entity_id,'switch.decor_lamp');
+ await click('delete-room',newRoom.id);assert.ok(!card.validRoom(newRoom.id));assert.equal(card.roomFor('switch.decor_lamp'),'living');
+ // Unknown power meters and excluded switches never dispatch commands merely by being configured.
+ assert.equal(card.appliances().find(a=>a.key==='washer').switch,null);
  await click('page','energy');assert.match(card.q('.cn-content').innerHTML,/\$0.25/);
  await click('page','security');await new Promise(r=>setTimeout(r,5));assert.equal(card.cameraCards.length,1);assert.equal(card.cameraCards[0].config.entity,'camera.front_live');
  await click('page','home');
@@ -86,5 +116,5 @@ function click(action,id=''){return card.handleClick({target:{closest:()=>({data
  // Ensure no previous personal data or legacy custom tag is shipped.
  assert.doesNotMatch(source,/192\.168\.|casa_next_v1_prefs|PERSONAL_PLAN|customElements\.define\('casa-next-v2'/i);
  for(const c of [card,manual,blank]){clearTimeout(c.renderTimer);clearTimeout(c.toastTimer);c.disconnectedCallback();}
- console.log('PASS: generic areas; safe controls; duplicate suppression; local images/GIFs; English and Italian; setup; 3D navigation; cameras; empty states; privacy.');
+ console.log('PASS: generic areas; safe controls; manual selections and new device exclusion; local rooms, renaming and temperature mapping; browser persistence; duplicate suppression; read-only power meters; English and Italian; 3D navigation; cameras; empty states; privacy.');
 })().catch(err=>{console.error(err);process.exit(1);});
