@@ -1,0 +1,90 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const source=fs.readFileSync(path.join(__dirname,'../dist/casa-next.js'),'utf8');
+class El {
+ constructor(tag='host'){this.tagName=tag.toUpperCase();this.style={};this.dataset={};this.textContent='';this.innerHTML='';this.hidden=false;this.children=[];this.isConnected=false;this.listeners={};this.classList={toggle(){}};}
+ attachShadow(){this.shadowRoot=new El('shadow');this.shadowRoot.nodes={};this.shadowRoot.querySelector=s=>this.shadowRoot.nodes[s]||null;return this.shadowRoot;}
+ addEventListener(type,fn){this.listeners[type]=fn;}
+ querySelectorAll(){return [];}
+ replaceChildren(...c){this.children=c;this.textContent='';}
+ dispatchEvent(e){this.lastEvent=e;return true;}
+}
+global.HTMLElement=El;
+global.customElements={map:new Map(),get(n){return this.map.get(n)},define(n,c){this.map.set(n,c)}};
+let local={};
+global.localStorage={getItem:k=>local[k]||null,setItem:(k,v)=>{local[k]=v;}};
+global.window={confirm:()=>true,customCards:[],loadCardHelpers:async()=>({createCardElement:config=>({config})}),location:{assign(){}}};
+global.document={createElement:t=>new El(t)};
+global.CustomEvent=class{constructor(type,options){this.type=type;Object.assign(this,options);}};
+vm.runInThisContext(source,{filename:'casa-next.js'});
+const C=customElements.get('casa-next-community');assert.ok(C);assert.equal(window.customCards[0].type,'casa-next-community');assert.equal(customElements.get('casa-next-v2'),undefined);
+const states={},entities={},devices={};
+function add(id,state,attributes={},area='living',device=id){
+  states[id]={entity_id:id,state:String(state),attributes};entities[id]={entity_id:id,device_id:device};devices[device]={id:device,area_id:area,name:attributes.friendly_name||id};
+}
+add('light.reading_lamp','on',{friendly_name:'Reading lamp'});
+add('switch.decor_lamp','off',{friendly_name:'Decor lamp'});
+add('switch.heater_plug','on',{friendly_name:'Heater plug'},'utility');
+add('switch.mystery','on',{},'utility');
+add('cover.window_blind','open',{friendly_name:'Office blind',device_class:'blind',current_position:55,supported_features:15},'office');
+add('cover.garage_gate','closed',{device_class:'garage',supported_features:3},'utility');
+add('number.radiator_valve_position',24,{min:0,max:100,step:1,unit_of_measurement:'%',friendly_name:'Radiator valve position'},'office');
+add('number.unrelated_level',20,{min:0,max:100,unit_of_measurement:'%'},'utility');
+add('climate.office','heat',{current_temperature:20,temperature:21},'office');
+add('sensor.room_temperature',21.4,{unit_of_measurement:'°C'},'living');
+add('sensor.washer_power',240,{unit_of_measurement:'W',friendly_name:'Washing machine power'},'utility','washer_device');
+add('sensor.washer_second_power',241,{unit_of_measurement:'W',friendly_name:'Washing machine measured power'},'utility','washer_device');
+add('sensor.fridge_power',50,{unit_of_measurement:'W',friendly_name:'Fridge power'},'kitchen');
+add('sensor.dryer_power',0,{unit_of_measurement:'W',friendly_name:'Dryer power'},'utility');
+add('sensor.washer_daily',1.25,{unit_of_measurement:'kWh'},'utility');
+add('sensor.washer_monthly',6.5,{unit_of_measurement:'kWh'},'utility');
+add('camera.front_live','idle',{friendly_name:'Front live'},'outside','front_cam');
+add('camera.front_snapshot','idle',{friendly_name:'Front snapshot'},'outside','front_cam');
+add('camera.front','idle',{friendly_name:'Front'},'outside','front_cam');
+add('weather.example','sunny',{temperature:12,temperature_unit:'°C'});
+const areas=Object.fromEntries([['living','Living room'],['office','Office'],['utility','Utility'],['kitchen','Kitchen'],['outside','Terrace']].map(([area_id,name])=>[area_id,{area_id,name}]));
+let calls=[];
+const hass={states,entities,devices,areas,language:'en',user:{name:'Example'},config:{currency:'USD'},connected:true,callService:async(...a)=>{calls.push(a);},callWS:async ({type})=>type==='persistent_notification/get'?[{notification_id:'test',title:'Test',message:'Unchanged message'}]:[]};
+const build=config=>{const card=new C();card.attachShadow();for(const key of ['.cn-shell','.cn-content','.cn-header','.cn-sidebar','.cn-footer','.cn-toast','[data-camera="0"]'])card.shadowRoot.nodes[key]=new El();card.setConfig(config);card.hass=hass;card.render(true);return card;};
+const card=build({language:'en',appliances:[{id:'washer',name:'Washing machine',kind:'lavatrice',power:'sensor.washer_power',today:'sensor.washer_daily',month:'sensor.washer_monthly'}],energy_price:.2});
+function click(action,id=''){return card.handleClick({target:{closest:()=>({dataset:{action,id},disabled:false})}});}
+(async()=>{
+ assert.equal(card.roomDefinitions().length,5);
+ assert.equal(card.roomFor('light.reading_lamp'),'living');
+ assert.equal(card.roomFor('sensor.washer_power'),'utility');
+ assert.equal(card.summary().lights.length,1);
+ assert.equal(card.summary().covers.length,1);
+ assert.equal(card.summary().valves.length,1);
+ assert.equal(card.cameras().length,1);assert.equal(card.cameras()[0].id,'camera.front_live');
+ assert.equal(card.summary().appliances.length,3);  // explicit washer, read-only fridge/dryer; duplicate washer ignored.
+ assert.equal(card.summary().power.value,290);
+ assert.equal(card.summary().today.value,1.25);
+ assert.equal(card.roomTemp('living').value,21.4);
+ assert.equal(card.appliances().find(a=>a.key==='washer').switch,null);
+ assert.equal(card.appliances().find(a=>a.key==='washer').mediaKey,'lavatrice');
+ assert.match(card.q('.cn-content').innerHTML,/Your home/);
+ assert.match(card.q('.cn-sidebar').innerHTML,/Floor plan/);
+ assert.match(card.q('.cn-content').innerHTML,/1.25 kWh/);
+ assert.match(card.q('.cn-content').innerHTML,/data:image\/gif;base64,/);
+ assert.equal(calls.length,0);
+ await click('toggle-light','switch.mystery');await click('cover-open','cover.garage_gate');await click('valve-apply','number.unrelated_level');await click('toggle-appliance','switch.heater_plug');assert.equal(calls.length,0);
+ await click('toggle-light','light.reading_lamp');assert.deepEqual(calls.at(-1),['light','turn_off',{entity_id:'light.reading_lamp'}]);
+ await click('page','plan');assert.match(card.q('.cn-content').innerHTML,/Interactive floor plan/);assert.equal(card.planRects().length,5);
+ const before=calls.length;await click('plan-room','utility');assert.match(card.q('.cn-content').innerHTML,/Washing machine/);await click('plan-view','top');await click('plan-zoom','in');assert.equal(calls.length,before);
+ await click('page','settings');assert.match(card.q('.cn-content').innerHTML,/Lighting switches/);
+ card.shadowRoot.querySelectorAll=sel=>sel==='[data-extra-light]'?[{dataset:{extraLight:'switch.decor_lamp'},checked:true,disabled:false}]:[];
+ await click('save-settings');assert.equal(card.summary().lights.length,2);
+ card.shadowRoot.querySelectorAll=()=>[];
+ await click('toggle-light','switch.decor_lamp');assert.equal(calls.at(-1)[2].entity_id,'switch.decor_lamp');
+ await click('page','energy');assert.match(card.q('.cn-content').innerHTML,/\$0.25/);
+ await click('page','security');await new Promise(r=>setTimeout(r,5));assert.equal(card.cameraCards.length,1);assert.equal(card.cameraCards[0].config.entity,'camera.front_live');
+ await click('page','home');
+ const manual=build({profile:'second',language:'it',extra_lights:['switch.decor_lamp'],rooms:[{id:'custom',name:'Studio'}],room_entities:{custom:['light.reading_lamp','switch.decor_lamp']},auto_appliances:false});
+ assert.equal(manual.roomDefinitions().length,1);assert.equal(manual.roomFor('light.reading_lamp'),'custom');assert.equal(manual.summary().appliances.length,0);
+ assert.match(manual.q('.cn-content').innerHTML,/La tua casa/);assert.doesNotMatch(manual.q('.cn-content').innerHTML,/Your home/);
+ const blank=build({profile:'blank'});blank.hass={...hass,states:{},areas:{},entities:{},devices:{}};blank.render(true);assert.equal(blank.summary().power.value,null);assert.match(blank.q('.cn-content').innerHTML,/No areas detected/);
+ // Ensure no previous personal data or legacy custom tag is shipped.
+ assert.doesNotMatch(source,/192\.168\.|casa_next_v1_prefs|PERSONAL_PLAN|customElements\.define\('casa-next-v2'/i);
+ for(const c of [card,manual,blank]){clearTimeout(c.renderTimer);clearTimeout(c.toastTimer);c.disconnectedCallback();}
+ console.log('PASS: generic areas; safe controls; duplicate suppression; local images/GIFs; English and Italian; setup; 3D navigation; cameras; empty states; privacy.');
+})().catch(err=>{console.error(err);process.exit(1);});
